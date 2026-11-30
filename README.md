@@ -4,7 +4,10 @@
 
 主要用途：**把官改线刷包变成官改卡刷包**，在 Recovery 里刷入。
 
-> **下载**：[最新构建 v3.0](../../releases/latest) · **界面预览**：[`docs/screenshots/`](docs/screenshots/) · **详细说明**：[`docs/使用说明.md`](docs/使用说明.md)
+> **下载**：[最新构建 v3.1](../../releases/latest) · **界面预览**：[`docs/screenshots/`](docs/screenshots/) · **详细说明**：[`docs/使用说明.md`](docs/使用说明.md)
+>
+> **v3.1**：刷写脚本新增只读分区兜底——`blockdev --setrw` 解锁重试，解不开就跳过该分区继续，
+> 不再因为一个 `modem` 把排在后面的 `tz` / `qupfw` 一起带没。
 
 ---
 
@@ -126,6 +129,7 @@ APK 使用调试证书自签名，安装时系统会提示未知来源，属正�
 |---|---|---|
 | `xxx: image size N > partition size M` | 镜像比分区大（多见于官改包改了 system 大小，而设备是动态分区，Recovery 无法扩容） | 改用带 `super.img` 的包；或在电脑用附带的 `pc_fastboot/` 脚本刷（fastbootd 会自动扩容逻辑分区） |
 | `dd failed on xxx (rc=N)` | 写入分区失败，日志里会附带 dd 的具体报错（权限 / 只读 / IO） | 把日志发我；常见是分区在 Recovery 下只读，需要换 TWRP/SHRP 版本 |
+| `dd failed on modem` + `write error: Operation not permitted` | 该分区在内核里是**只读块设备**，`write()` 直接返回 EPERM，一个字节都没落盘（不是空间不足、不是镜像坏了） | **v3.1 起自动处理**：先 `blockdev --setrw` 清掉软件只读标记重试一次；仍然是只读就跳过这个分区、继续刷剩下的，结尾用 `WARNING: NOT written:` 列出没刷进去的分区，再用 `fastboot flash` 补 |
 | `dd(in): dd: bad -87168` / 列表里出现 **负数大小** | 整包超过 2GB（例如含 3.6GB 的 super），旧版脚本用 shell 算术算 zip 偏移，32 位 busybox 溢出成负数 | **v1.6 已修复**（偏移改由 App 预计算成常量），重新生成包即可 |
 | `dd: ... write error: No space left on device` | 写入超过分区容量 | v1.4 及更早版本把镜像补齐到 64KB 整数倍，遇到 24KB 这类小分区会溢出；**v1.5 起改为 4KB 页对齐 + 超长自动裁剪**，重新生成包即可 |
 | `Card flash zip not found` | Recovery 传给脚本的 zip 路径不可读 | 把 zip 放到内部存储根目录重试 |
@@ -192,6 +196,21 @@ APK 使用调试证书自签名，安装时系统会提示未知来源，属正�
 > 典型场景：刷完系统后发现 100W 快充没了、相机打不开 —— 多半是 `boot` 新、
 > `aop` / `devcfg` / `tz` 等固件还是旧版。用「全部」把固件一起补上，
 > 或者只勾 `vendor_boot` + `dtbo` 做最小验证。
+
+> **注意：有的固件分区在 Recovery 里根本写不进去。**
+> 小米/红米对 `modem`（含 IMEI 校准数据）这类基带分区做了写保护，卡刷时 `dd` 会报
+> `Operation not permitted`——这是内核层面的只读，不是工具的问题。
+> v3.1 起遇到这种情况会先试着 `blockdev --setrw` 解锁重试，解不开就
+> **跳过该分区继续刷剩下的**，并在结尾用 `WARNING: NOT written:` 列出来。
+> 这些分区只能刷：
+>
+> ```
+> fastboot flash modem images/modem.img
+> ```
+>
+> 另外，**固件分区要和系统版本成套**。如果这些镜像是从官改包自带的固件目录里提的，
+> 它们本来就和你刷的系统配套，重刷一遍不会有任何变化——快充之类的问题得往
+> `boot`（内核/DTB）和 `super`（vendor 里的充电配置）上找。
 
 ---
 
@@ -367,6 +386,7 @@ export ANDROID_HOME=/opt/android-sdk
 | `tests/CriticalTest.java` | 关键分区缺失检测：无 super / super 解压失败 / super 正常 / 分卷大文件 |
 | `tests/ZipSourceTest.java` | 零解压直读：ZipSource 与解压后按文件读的分析/转换结果必须完全等价，输出镜像逐字节一致 |
 | `tests/ParserTest.java` | flash_all 脚本解析 |
+| `tests/ReadOnlyTest.java` | 只读分区兜底：loop 设备 `BLKROSET` 复现真机 EPERM → `blockdev --setrw` 后重试成功；硬锁时跳过并继续；关键分区失败仍中止 |
 
 `libs/aircompressor-zstd.jar` 是从 [aircompressor](https://github.com/airlift/aircompressor)（Apache-2.0）裁剪并改造的**纯 Java** zstd 解码器，只保留 `zstd` 与基础类，并把原版依赖的 `sun.misc.Unsafe` 换成数组访问（Android 上没有 `theUnsafe` 字段与 `ARRAY_BYTE_BASE_OFFSET` 常量，原版在手机上必崩）。
 
