@@ -16,13 +16,17 @@ jar cf build/classes.jar -C build/classes .
 cp build/base.apk build/unsigned.apk
 (cd build/dex && zip -q -X ../unsigned.apk classes.dex)
 "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk
-# 签名密钥放在 build/ 之外，保证每次构建签名一致，可直接覆盖升级安装
-mkdir -p keystore
-if [ ! -f keystore/release.keystore ]; then
-  keytool -genkeypair -keystore keystore/release.keystore -storepass android -keypass android \
-    -alias rom2card -dname "CN=ROM2CardFlash,O=ROM2CardFlash,C=CN" -keyalg RSA -keysize 2048 -validity 10000 >/dev/null
+# 签名密钥不入库：默认放 $HOME/.rom2card/release.keystore，可用 ROM2CARD_KEYSTORE 覆盖。
+# 不要重新生成密钥——签名变了，已安装的 v3.0/v3.1/v3.2 都无法覆盖升级。
+KS=${ROM2CARD_KEYSTORE:-$HOME/.rom2card/release.keystore}
+KS_PASS=${ROM2CARD_KS_PASS:-android}
+KEY_PASS=${ROM2CARD_KEY_PASS:-android}
+if [ ! -f "$KS" ]; then
+  echo "缺少签名密钥: $KS" >&2
+  echo "请把 release.keystore 放到该路径，或用 ROM2CARD_KEYSTORE=/path/to/release.keystore 指定。" >&2
+  exit 1
 fi
-"$BT/apksigner" sign --ks keystore/release.keystore --ks-pass pass:android --key-pass pass:android \
+"$BT/apksigner" sign --ks "$KS" --ks-pass pass:"$KS_PASS" --key-pass pass:"$KEY_PASS" \
   --out build/ROM2CardFlash.apk build/aligned.apk
 "$BT/apksigner" verify build/ROM2CardFlash.apk
 echo "OK: $PWD/build/ROM2CardFlash.apk"
