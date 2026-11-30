@@ -4,7 +4,9 @@
 
 主要用途：**把官改线刷包变成官改卡刷包**，在 Recovery 里刷入。
 
-> **下载**：[最新构建 v3.1](../../releases/latest) · **界面预览**：[`docs/screenshots/`](docs/screenshots/) · **详细说明**：[`docs/使用说明.md`](docs/使用说明.md)
+> **下载**：[最新构建 v3.2](../../releases/latest) · **界面预览**：[`docs/screenshots/`](docs/screenshots/) · **详细说明**：[`docs/使用说明.md`](docs/使用说明.md)
+>
+> **v3.2**：底部新增**「历史」**页——解析过的包落盘保存，点一下直接回到分区表和上次的勾选，不用重新解包。
 >
 > **v3.1**：刷写脚本新增只读分区兜底——`blockdev --setrw` 解锁重试，解不开就跳过该分区继续，
 > 不再因为一个 `modem` 把排在后面的 `tz` / `qupfw` 一起带没。
