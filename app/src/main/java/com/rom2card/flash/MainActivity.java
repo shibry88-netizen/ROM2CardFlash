@@ -30,12 +30,15 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.rom2card.core.HistoryStore;
 import com.rom2card.core.Options;
+import com.rom2card.core.PlanCodec;
 import com.rom2card.core.Planner;
 import com.rom2card.flash.ui.CapsuleTabs;
 import com.rom2card.flash.ui.GlassButton;
@@ -74,7 +77,8 @@ public class MainActivity extends Activity {
     private static final int PAGE_HOME = 0;
     private static final int PAGE_PARTS = 1;
     private static final int PAGE_TASK = 2;
-    private static final int PAGE_SETTINGS = 3;
+    private static final int PAGE_HISTORY = 3;
+    private static final int PAGE_SETTINGS = 4;
 
     /** 引导链：换内核、修快充 / 相机 / 指纹时的最小集合 */
     private static final String[] BOOT_PART_LIST = {
@@ -99,8 +103,8 @@ public class MainActivity extends Activity {
 
     // 页面骨架
     private FrameLayout pageHost;
-    private final View[] pages = new View[4];
-    private final ScrollView[] pageScrolls = new ScrollView[4];
+    private final View[] pages = new View[5];
+    private final ScrollView[] pageScrolls = new ScrollView[5];
     private CapsuleTabs tabs;
     private M3TopBar topBar;
     private int currentPage = PAGE_HOME;
@@ -171,6 +175,15 @@ public class MainActivity extends Activity {
     private SwitchRow swFastboot;
     private SwitchRow swFirmware;
 
+    // 历史页
+    private HistoryStore history;
+    private File historyFile;
+    private LinearLayout historyList;
+    private Pill historyCount;
+    private TextView btnClearHistory;
+    /** 当前恢复自哪条历史；改过勾选或换了包就不再对应 */
+    private long activeHistoryId;
+
     private final ConvertService.Callback serviceCallback = new ConvertService.Callback() {
         @Override
         public void progress(final int pct, final String text) {
@@ -220,6 +233,8 @@ public class MainActivity extends Activity {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
         }
         applyWindow();
+        historyFile = new File(getFilesDir(), "history.bin");
+        history = HistoryStore.load(historyFile);
         handleIntent(getIntent());
         buildUi();
         refreshInputText();
@@ -332,6 +347,7 @@ public class MainActivity extends Activity {
         pages[PAGE_HOME] = buildHome();
         pages[PAGE_PARTS] = buildParts();
         pages[PAGE_TASK] = buildTask();
+        pages[PAGE_HISTORY] = buildHistory();
         pages[PAGE_SETTINGS] = buildSettings();
         for (View p : pages) {
             p.setVisibility(View.GONE);
@@ -340,9 +356,9 @@ public class MainActivity extends Activity {
         }
 
         // M3 NavigationBar：贴底、全宽、80dp
-        String[] labels = {"首页", "分区", "任务", "设置"};
+        String[] labels = {"首页", "分区", "任务", "历史", "设置"};
         int[] icons = {R.drawable.ic_home, R.drawable.ic_parts,
-                R.drawable.ic_task, R.drawable.ic_gear};
+                R.drawable.ic_task, R.drawable.ic_history, R.drawable.ic_gear};
         tabs = new CapsuleTabs(this, labels, icons);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(80));
@@ -368,6 +384,7 @@ public class MainActivity extends Activity {
 
     private void showPage(int idx, boolean animate) {
         if (idx == currentPage && pages[idx].getVisibility() == View.VISIBLE) return;
+        if (idx == PAGE_HISTORY) renderHistory();   // 每次进来重新探测源是否还在
         View in = pages[idx];
         View out = pages[currentPage];
         currentPage = idx;
@@ -1309,6 +1326,408 @@ public class MainActivity extends Activity {
         return v;
     }
 
+    // ---------------------------------------------------------------- 历史页
+
+    private View buildHistory() {
+        ScrollView sv = page();
+        pageScrolls[PAGE_HISTORY] = sv;
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(col);
+
+        // ① 说明卡：和首页的「导入线刷包」同一层级，用 tonal 面
+        GlassCard head = new GlassCard(this);
+        head.style(GlassCard.TONAL);
+        head.setRadius(24);
+        col.addView(head, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(titleRow);
+
+        TextView t = label("解析历史", 21f, Ui.ON_PRIMARY_CONTAINER, true);
+        t.setLetterSpacing(-0.01f);
+        titleRow.addView(t, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        historyCount = Pill.make(this, "0 条", Ui.PRIMARY);
+        titleRow.addView(historyCount);
+
+        TextView hint = label("解析过的一次就记住了。点一下直接回到分区表，"
+                + "不用重新选包、不用重新扫目录、不用重新解压。",
+                13f, Ui.alpha(Ui.ON_PRIMARY_CONTAINER, 0.72f), false);
+        hint.setLineSpacing(dp(4), 1f);
+        hint.setPadding(0, dp(8), 0, 0);
+        head.addView(hint);
+
+        btnClearHistory = label("清空全部记录", 12.5f, Ui.PRIMARY, true);
+        btnClearHistory.setPadding(0, dp(14), 0, 0);
+        head.addView(btnClearHistory);
+        btnClearHistory.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmClearHistory();
+            }
+        });
+
+        // ② 记录列表
+        historyList = new LinearLayout(this);
+        historyList.setOrientation(LinearLayout.VERTICAL);
+        col.addView(historyList, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 12));
+
+        // ③ 尾注：说清楚上限和缓存的关系，免得用户以为记录丢了是 bug
+        TextView foot = label("最多保留 " + HistoryStore.MAX + " 条，再多了自动删最早的。"
+                + "记录只存分区表和选项，不存镜像本身；压缩包删了或缓存清了，"
+                + "下次生成时会重新解压一次。",
+                11.5f, Ui.INK3, false);
+        foot.setLineSpacing(dp(3), 1f);
+        foot.setPadding(dp(2), dp(14), dp(2), 0);
+        col.addView(foot);
+
+        renderHistory();
+        return sv;
+    }
+
+    private void renderHistory() {
+        if (historyList == null) return;
+        if (history == null) history = new HistoryStore();
+        historyList.removeAllViews();
+
+        int n = history.size();
+        if (historyCount != null) {
+            historyCount.update(n + " 条", n > 0 ? Ui.PRIMARY : Ui.INK3);
+        }
+        if (btnClearHistory != null) {
+            btnClearHistory.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
+        }
+
+        if (n == 0) {
+            GlassCard empty = new GlassCard(this);
+            empty.style(GlassCard.OUTLINED);
+            empty.setRadius(20);
+            TextView a = label("还没有解析记录", 15f, Ui.ON_SURFACE, true);
+            a.setGravity(Gravity.CENTER);
+            TextView b = label("在首页选好线刷包、点「分析包内容」，\n记录会自动出现在这里。",
+                    12.5f, Ui.ON_SURFACE_VAR, false);
+            b.setGravity(Gravity.CENTER);
+            b.setLineSpacing(dp(4), 1f);
+            b.setPadding(0, dp(8), 0, dp(8));
+            empty.addView(a);
+            empty.addView(b);
+            historyList.addView(empty, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+            return;
+        }
+
+        for (int i = 0; i < n; i++) {
+            HistoryStore.Entry e = history.list().get(i);
+            e.alive = historyAlive(e);
+            View card = historyCard(e);
+            historyList.addView(card, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, i == 0 ? 0 : 10));
+        }
+    }
+
+    private View historyCard(final HistoryStore.Entry e) {
+        GlassCard card = new GlassCard(this);
+        card.setRadius(20);
+        card.style(e.id == activeHistoryId ? GlassCard.TONAL : GlassCard.FILLED);
+        boolean onTonal = e.id == activeHistoryId;
+        int titleColor = onTonal ? Ui.ON_PRIMARY_CONTAINER : Ui.ON_SURFACE;
+        int bodyColor = onTonal
+                ? Ui.alpha(Ui.ON_PRIMARY_CONTAINER, 0.72f) : Ui.ON_SURFACE_VAR;
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(top);
+
+        TextView name = label(e.name == null || e.name.isEmpty() ? "未命名线刷包" : e.name,
+                16f, titleColor, true);
+        name.setMaxLines(2);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setLineSpacing(dp(2), 1f);
+        top.addView(name, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageView more = new ImageView(this);
+        more.setImageResource(R.drawable.ic_more);
+        more.setColorFilter(onTonal ? Ui.ON_PRIMARY_CONTAINER : Ui.INK3);
+        more.setPadding(dp(7), dp(7), dp(7), dp(7));
+        more.setClickable(true);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        mlp.leftMargin = dp(4);
+        top.addView(more, mlp);
+        more.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmDeleteHistory(e);
+            }
+        });
+
+        TextView meta = label(historyMeta(e), 12.5f, bodyColor, false);
+        meta.setPadding(0, dp(6), dp(6), 0);
+        meta.setLineSpacing(dp(3), 1f);
+        card.addView(meta);
+
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        foot.setPadding(0, dp(10), 0, 0);
+        card.addView(foot);
+
+        TextView time = label(relTime(e.time), 11.5f,
+                onTonal ? Ui.alpha(Ui.ON_PRIMARY_CONTAINER, 0.6f) : Ui.INK3, false);
+        foot.addView(time, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        String stText;
+        int stColor;
+        if (!e.alive) {
+            stText = "源已失效";
+            stColor = Ui.ERROR;
+        } else if (onTonal) {
+            stText = "当前";
+            stColor = Ui.TERTIARY;
+        } else {
+            stText = "可恢复";
+            stColor = Ui.PRIMARY;
+        }
+        foot.addView(Pill.make(this, stText, stColor));
+
+        card.setClickable(true);
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                restoreHistory(e);
+            }
+        });
+        return card;
+    }
+
+    /** Plan 深拷贝：历史里存的和界面上用的是两份，勾选不会反向改掉存档。 */
+    private Planner.Plan copyPlan(Planner.Plan p) {
+        if (p == null) return null;
+        try {
+            return PlanCodec.decode(PlanCodec.encode(p));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String historyMeta(HistoryStore.Entry e) {        StringBuilder sb = new StringBuilder("tree".equals(e.kind) ? "文件夹" : "压缩包");
+        if (e.totalBytes > 0) sb.append(" · ").append(fmtSize(e.totalBytes));
+        sb.append(" · 写入 ").append(e.includeCount).append(" / ").append(e.itemCount);
+        if (e.useSelection) sb.append("（自选）");
+        if (e.extractedDir != null && new File(e.extractedDir).isDirectory()) {
+            sb.append(" · 已缓存");
+        }
+        return sb.toString();
+    }
+
+    private String relTime(long t) {
+        long d = System.currentTimeMillis() - t;
+        if (d < 0) d = 0;
+        if (d < 60_000L) return "刚刚";
+        if (d < 3600_000L) return (d / 60_000L) + " 分钟前";
+        if (d < 86400_000L) return (d / 3600_000L) + " 小时前";
+        if (d < 7 * 86400_000L) return (d / 86400_000L) + " 天前";
+        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA)
+                .format(new java.util.Date(t));
+    }
+
+    /** 历史记录对应的源现在还能不能打开。只做一次轻量探测，不扫目录。 */
+    private boolean historyAlive(HistoryStore.Entry e) {
+        if (e == null || e.source == null || e.source.isEmpty()) return false;
+        if ("tree".equals(e.kind)) {
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(Uri.parse(e.source),
+                        new String[]{"document_id"}, null, null, null);
+                return c != null && c.moveToFirst();
+            } catch (Throwable t) {
+                return false;
+            } finally {
+                if (c != null) c.close();
+            }
+        }
+        if (e.extractedDir != null && new File(e.extractedDir).isDirectory()) return true;
+        android.content.res.AssetFileDescriptor fd = null;
+        try {
+            fd = getContentResolver().openAssetFileDescriptor(Uri.parse(e.source), "r");
+            return fd != null;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (fd != null) {
+                try {
+                    fd.close();
+                } catch (Exception ignore) {
+                    // ignore
+                }
+            }
+        }
+    }
+
+    /** 从历史回到分区页：全程只读内存里的 Plan 快照，不碰源文件。 */
+    private void restoreHistory(HistoryStore.Entry e) {
+        if (busy) {
+            Toast.makeText(this, "正在转换，等这次结束再切换", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (e == null || e.plan == null) {
+            Toast.makeText(this, "这条记录的数据不完整，请重新解析", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!e.alive) {
+            Toast.makeText(this, "源文件已不在了，只能查看分区表；生成前需要重新选包",
+                    Toast.LENGTH_LONG).show();
+        }
+
+        plan = copyPlan(e.plan);
+        if (plan == null) {
+            Toast.makeText(this, "这条记录的数据不完整，请重新解析", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        activeHistoryId = e.id;
+        if ("tree".equals(e.kind)) {
+            treeUri = Uri.parse(e.source);
+            archiveUri = null;
+            extractedDir = null;
+        } else {
+            archiveUri = Uri.parse(e.source);
+            treeUri = null;
+            extractedDir = e.extractedDir;
+        }
+        inputName = e.name;
+        rootPatchSource = null;
+
+        // 选项和勾选一起回到当时的状态
+        if (swWipe != null) swWipe.setChecked(e.optWipe);
+        if (swRecovery != null) swRecovery.setChecked(e.optRecovery);
+        if (swVerify != null) swVerify.setChecked(e.optVerify);
+        if (swFastboot != null) swFastboot.setChecked(e.optFastboot);
+        if (swFirmware != null) swFirmware.setChecked(e.optFirmware);
+
+        customSel = e.useSelection;
+        chosen.clear();
+        chosen.addAll(e.selected);
+        Planner.replan(plan, options());
+
+        refreshInputText();
+        refreshOutputText();
+        if (btnAnalyze != null) btnAnalyze.setText("生成卡刷包");
+        if (bar != null) {
+            bar.setIndeterminate(false);
+            bar.setImmediate(0);
+        }
+        if (tvPct != null) tvPct.setText("已恢复");
+        if (tvTaskText != null) {
+            tvTaskText.setText(plan.includeCount() + " 个分区将写入，预计输出 "
+                    + fmtSize(plan.totalPaddedBytes()));
+        }
+        if (statTotal != null) statTotal.setText(String.valueOf(plan.includeCount()));
+        if (statDone != null) statDone.setText("0");
+        filter = 0;
+        if (seg != null) seg.setIndex(0);
+        renderPartList();
+        updateSelInfo();
+        updateConvertLabel();
+        renderHistory();
+        showPage(PAGE_PARTS, true);
+    }
+
+    private void confirmDeleteHistory(final HistoryStore.Entry e) {
+        Dialog d = GlassDialog.build(this, "删除这条记录？",
+                "只删历史记录，不动手机里的线刷包和已经生成的卡刷包。",
+                "删除", new Runnable() {
+                    @Override
+                    public void run() {
+                        history.remove(e.id);
+                        if (activeHistoryId == e.id) activeHistoryId = 0;
+                        saveHistory();
+                        renderHistory();
+                    }
+                }, "取消", null);
+        GlassDialog.showAnimated(d);
+    }
+
+    private void confirmClearHistory() {
+        if (history == null || history.isEmpty()) return;
+        Dialog d = GlassDialog.build(this, "清空全部解析记录？",
+                "共 " + history.size() + " 条。清空后需要重新选包、重新分析才能回到分区表，"
+                        + "线刷包本身不受影响。",
+                "清空", new Runnable() {
+                    @Override
+                    public void run() {
+                        history.clear();
+                        activeHistoryId = 0;
+                        saveHistory();
+                        renderHistory();
+                    }
+                }, "取消", null);
+        GlassDialog.showAnimated(d);
+    }
+
+    /** 把当前分析与勾选状态写进历史。分析成功、生成成功后各存一次。 */
+    private void recordHistory() {
+        if (plan == null || history == null) return;
+        String kind;
+        String source;
+        if (archiveUri != null) {
+            kind = "zip";
+            source = archiveUri.toString();
+        } else if (treeUri != null) {
+            kind = "tree";
+            source = treeUri.toString();
+        } else {
+            return;
+        }
+
+        HistoryStore.Entry e = new HistoryStore.Entry();
+        e.time = System.currentTimeMillis();
+        e.name = inputName == null ? "" : inputName;
+        e.kind = kind;
+        e.source = source;
+        e.extractedDir = extractedDir;
+        e.optWipe = options().wipeData;
+        e.optRecovery = options().includeRecovery;
+        e.optVerify = options().verifyAfterFlash;
+        e.optFastboot = options().generateFastbootScript;
+        e.optFirmware = options().includeFirmware;
+        e.useSelection = customSel;
+        e.selected.addAll(chosen);
+        e.itemCount = plan.items.size();
+        e.includeCount = plan.includeCount();
+        e.totalBytes = plan.totalPaddedBytes();
+        e.plan = copyPlan(plan);
+        if (e.plan == null) return;
+
+        HistoryStore.Entry old = history.find(kind, source);
+        if (old != null) {
+            e.id = old.id;   // 同一来源沿用 id，列表里的「当前」标记不会跳
+        }
+        history.put(e);
+        activeHistoryId = e.id;
+        saveHistory();
+        renderHistory();
+    }
+
+    /**
+     * 历史只有几十 KB，直接同步写：后台线程写会和下一次 put 抢同一份 entries，
+     * 落盘这点耗时远小于一次重解析，不值得为它引入并发。
+     */
+    private void saveHistory() {
+        if (history == null || historyFile == null) return;
+        try {
+            history.save(historyFile);
+        } catch (Exception ignore) {
+            // 历史写不进去不影响主流程
+        }
+    }
+
     // ---------------------------------------------------------------- 设置页
 
     private View buildSettings() {
@@ -1381,7 +1800,7 @@ public class MainActivity extends Activity {
 
         about.addView(label("关于", 16f, Ui.ON_SURFACE, true));
 
-        TextView ver = label("ROM2CardFlash v3.0 · 转换内核沿用 v1.6", 12f, Ui.ON_SURFACE_VAR, false);
+        TextView ver = label(appVersion(), 12f, Ui.ON_SURFACE_VAR, false);
         ver.setPadding(0, dp(6), 0, dp(14));
         about.addView(ver);
 
@@ -1426,8 +1845,15 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- 业务
 
-    private Options options() {
-        Options o = new Options();
+    /** 换了输入包：勾选、历史标记、主按钮文案都回到初始状态。 */
+    private void resetSel() {
+        customSel = false;
+        chosen.clear();
+        activeHistoryId = 0;
+        if (btnAnalyze != null) btnAnalyze.setText("分析包内容");
+    }
+
+    private Options options() {        Options o = new Options();
         o.wipeData = swWipe != null && swWipe.isChecked();
         o.includeRecovery = swRecovery != null && swRecovery.isChecked();
         o.verifyAfterFlash = swVerify != null && swVerify.isChecked();
@@ -1452,6 +1878,7 @@ public class MainActivity extends Activity {
         treeUri = null;
         extractedDir = null;
         plan = null;
+        resetSel();
         try {
             getContentResolver().takePersistableUriPermission(u,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -1545,6 +1972,7 @@ public class MainActivity extends Activity {
             archiveUri = null;
             extractedDir = null;
             plan = null;
+            resetSel();
             try {
                 cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
@@ -1560,6 +1988,7 @@ public class MainActivity extends Activity {
             treeUri = null;
             extractedDir = null;
             plan = null;
+            resetSel();
             try {
                 cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             } catch (Exception ignore) {
@@ -1609,7 +2038,14 @@ public class MainActivity extends Activity {
         } else if (archiveUri != null) {
             kind = "压缩包";
         } else {
-            tvInput.setText("尚未选择线刷包");
+            HistoryStore.Entry last = history == null ? null : history.latest();
+            if (last != null && last.name != null && !last.name.isEmpty()) {
+                String nm = last.name.length() > 22
+                        ? last.name.substring(0, 21) + "…" : last.name;
+                tvInput.setText("尚未选择线刷包\n上次解析过「" + nm + "」，到「历史」可以直接继续");
+            } else {
+                tvInput.setText("尚未选择线刷包");
+            }
             return;
         }
         String name = inputName == null ? "" : inputName;
@@ -1786,6 +2222,7 @@ public class MainActivity extends Activity {
                             for (Planner.Item it : p.items) {
                                 if (it.include) chosen.add(Planner.partBase(it.partition));
                             }
+                            recordHistory();
                             bar.setIndeterminate(false);
                             bar.setImmediate(0);
                             tvPct.setText("已分析");
@@ -1915,6 +2352,9 @@ public class MainActivity extends Activity {
             i.putExtra(ConvertService.EXTRA_SELECTION, chosen.toArray(new String[0]));
         }
         if (rootPatchSource != null) i.putExtra(ConvertService.EXTRA_ROOT_PATCH, rootPatchSource);
+        // 带上当前分析结果：服务端就不用再扫一遍包（历史恢复的会话尤其明显）
+        byte[] snap = PlanCodec.encode(plan);
+        if (snap != null) i.putExtra(ConvertService.EXTRA_PLAN, snap);
         if (Build.VERSION.SDK_INT >= 26) {
             startForegroundService(i);
         } else {
@@ -1930,6 +2370,8 @@ public class MainActivity extends Activity {
             bar.setProgress(100);
             tvPct.setText("完成");
             statDone.setText(String.valueOf(plan == null ? 0 : plan.includeCount()));
+            // 生成成功后刷新历史里的勾选与时间，下次恢复就是这次的配置
+            recordHistory();
         } else {
             tvPct.setText("失败");
         }
@@ -1969,6 +2411,16 @@ public class MainActivity extends Activity {
         if (!alive()) return;
         Dialog d = GlassDialog.build(this, "出错了", msg, "知道了", null, null, null);
         GlassDialog.showAnimated(d);
+    }
+
+    /** 版本号从 Manifest 读，发版时只改一处，不会出现界面还写着旧版本的情况。 */
+    private String appVersion() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return "ROM2CardFlash v" + v + " · 转换内核沿用 v1.6";
+        } catch (Exception e) {
+            return "ROM2CardFlash · 转换内核沿用 v1.6";
+        }
     }
 
     private void showHelp() {

@@ -39,6 +39,8 @@ public class ConvertService extends Service {
     public static final String EXTRA_FIRMWARE = "firmware";
     /** 自定义勾选的分区名；存在即代表"只刷这些" */
     public static final String EXTRA_SELECTION = "selection";
+    /** 现成的分析结果快照（PlanCodec 编码），从历史记录恢复时传入，可跳过重新扫包 */
+    public static final String EXTRA_PLAN = "plan";
 
     public interface Callback {
         void progress(int pct, String text);
@@ -102,16 +104,44 @@ public class ConvertService extends Service {
             for (String s : sel) opt.select(s);
         }
 
+        // 历史记录恢复的会话：带上当时的分析结果，省掉一次全包扫描。
+        // 解不开就退回 null，服务端照旧自己分析，不影响生成。
+        Planner.Plan preset = null;
+        byte[] planBytes = intent.getByteArrayExtra(EXTRA_PLAN);
+        if (planBytes != null) {
+            try {
+                preset = com.rom2card.core.PlanCodec.decode(planBytes);
+            } catch (Throwable ignore) {
+                preset = null;
+            }
+        }
+        final Planner.Plan presetPlan = preset;
+
         new Thread(new Runnable() {
             @Override
             public void run() {
-                runConversion(kind, input, output, name, opt);
+                runConversion(kind, input, output, name, opt, presetPlan);
             }
         }, "rom2card-convert").start();
         return START_NOT_STICKY;
     }
 
-    private void runConversion(String kind, String input, String output, String name, Options opt) {
+    /**
+     * 历史快照和当前输入源是否对得上：抽查前几个要写入的镜像路径。
+     * 只做 exists()，不读内容，几毫秒的事。
+     */
+    private static boolean matchesSource(InputSource src, Planner.Plan plan) {
+        int checked = 0;
+        for (Planner.Item it : plan.items) {
+            if (!it.include || it.srcPath == null) continue;
+            if (!src.exists(it.srcPath)) return false;
+            if (++checked >= 3) break;
+        }
+        return checked > 0;
+    }
+
+    private void runConversion(String kind, String input, String output, String name, Options opt,
+                               Planner.Plan preset) {
         Uri outUri = Uri.parse(output);
         ContentResolver cr = getContentResolver();
         boolean ok = false;
@@ -168,10 +198,19 @@ public class ConvertService extends Service {
             OutputStream out = cr.openOutputStream(outUri);
             if (out == null) throw new IOException("无法创建输出文件（请选择内部存储位置）");
 
+            // 历史快照里的路径必须和当前打开方式对得上：zip 直读带顶层目录（xxx/images/boot.img），
+            // 解压后单根目录会被剥掉（images/boot.img）。对不上就老实重新分析，
+            // 宁可慢一次，也不能按错位的路径读镜像。
+            Planner.Plan usePlan = preset;
+            if (usePlan != null && !matchesSource(src, usePlan)) {
+                post("源与历史记录不一致，重新分析…", 1);
+                usePlan = null;
+            }
+
             final long totalStart = System.currentTimeMillis();
             ConverterEngine.Result r;
             try {
-                r = ConverterEngine.convert(src, out, opt, new ConverterEngine.Listener() {
+                r = ConverterEngine.convert(src, out, opt, usePlan, new ConverterEngine.Listener() {
                     @Override
                     public void log(String line) {
                         post(line, -1);

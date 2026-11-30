@@ -67,7 +67,18 @@ public final class ConverterEngine {
 
     public static Result convert(InputSource src, OutputStream out, Options opt, Listener l)
             throws IOException {
-        Planner.Plan plan = Planner.analyze(src, opt);
+        return convert(src, out, opt, null, l);
+    }
+
+    /**
+     * @param preset 现成的分析结果（从历史记录恢复时传入），非 null 就不再重新扫包。
+     *               调用方负责保证它的 include 标记已经按 {@code opt} 算过；
+     *               这里只做一次 {@link Planner#replan} 兜底，保证不会写出用户没勾的分区。
+     */
+    public static Result convert(InputSource src, OutputStream out, Options opt,
+                                 Planner.Plan preset, Listener l) throws IOException {
+        Planner.Plan plan = preset != null ? preset : Planner.analyze(src, opt);
+        if (preset != null) Planner.replan(plan, opt);
         Result res = new Result();
         res.plan = plan;
         res.warnings.addAll(plan.warnings);
