@@ -1,0 +1,23 @@
+# 构建产物
+build/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# 测试临时目录
+tests/out/
+tests/tmp/
+
+# IDE / 环境
+.gradle/
+.idea/
+*.iml
+local.properties
+.DS_Store
+Thumbs.db
+
+# 刷机日志
+*.rom2cf.log
+*.log
