@@ -313,6 +313,26 @@ public final class Planner {
             }
         }
 
+        // 脚本没提到的 Root 修补镜像也要列进来：官改包基本都带 flash_all.bat，
+        // 只按脚本收分区的话，「Root 修补镜像」这个选项在实际的包上永远看不到。
+        if (!actions.isEmpty()) {
+            Set<String> usedPath = new HashSet<>();
+            for (Item it : byPartition.values()) {
+                if (it.srcPath != null) usedPath.add(it.srcPath.toLowerCase(Locale.ROOT));
+            }
+            for (String f : files) {
+                String lb = baseNameLower(f);
+                if (!looksLikeRootPatch(lb)) continue;
+                if (!looksLikeImageFile(f.toLowerCase(Locale.ROOT))) continue;
+                if (usedPath.contains(f.toLowerCase(Locale.ROOT))) continue;
+                Item it = new Item();
+                it.partition = f.substring(f.lastIndexOf('/') + 1);
+                it.srcPath = f;
+                it.referencedByScript = false;
+                byPartition.put("unknown:" + lb, it);
+            }
+        }
+
         // 探测每个镜像
         int idx = 0;
         int cnt = byPartition.size();

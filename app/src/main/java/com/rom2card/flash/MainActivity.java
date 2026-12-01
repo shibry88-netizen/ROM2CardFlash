@@ -8,11 +8,10 @@ import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -34,38 +33,37 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import com.rom2card.core.HistoryStore;
 import com.rom2card.core.Options;
 import com.rom2card.core.PlanCodec;
 import com.rom2card.core.Planner;
-import com.rom2card.flash.ui.CapsuleTabs;
-import com.rom2card.flash.ui.GlassButton;
-import com.rom2card.flash.ui.GlassCard;
-import com.rom2card.flash.ui.GlassDialog;
-import com.rom2card.flash.ui.Interp;
-import com.rom2card.flash.ui.LiquidBar;
-import com.rom2card.flash.ui.M3Check;
-import com.rom2card.flash.ui.M3Radio;
-import com.rom2card.flash.ui.M3TopBar;
-import com.rom2card.flash.ui.Pill;
-import com.rom2card.flash.ui.SegControl;
-import com.rom2card.flash.ui.SwitchRow;
-import com.rom2card.flash.ui.Ui;
+import com.rom2card.flash.ui.As;
+import com.rom2card.flash.ui.AsButton;
+import com.rom2card.flash.ui.AsCard;
+import com.rom2card.flash.ui.AsCheck;
+import com.rom2card.flash.ui.AsNavBar;
+import com.rom2card.flash.ui.AsRing;
+import com.rom2card.flash.ui.AsSegmented;
+import com.rom2card.flash.ui.AsSheet;
+import com.rom2card.flash.ui.AsStepDot;
+import com.rom2card.flash.ui.AsSwitch;
+import com.rom2card.flash.ui.AsTabBar;
+import com.rom2card.flash.ui.AsToast;
 
 import java.io.File;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /**
- * 主界面：Material 3 Expressive。
+ * 主界面：Apple 官网风格。
  *
- * <p>大标题随滚动收缩、页面用 fade-through 切换、进度条是波浪形、
- * 卡片用 tonal 色阶而非阴影堆叠。转换链路与 v1.6 完全一致，
- * 这里只负责界面与动效。
+ * <p>大标题 + 白卡 + 胶囊按钮 + 底部毛玻璃标签栏；页面用 10dp 上移淡入切换，
+ * 滚动后大标题收进 36dp 的小标题条。转换链路、历史快照与 v3.2 完全一致，
+ * 这里只负责把视图层换成新皮。
  */
 public class MainActivity extends Activity {
 
@@ -79,6 +77,10 @@ public class MainActivity extends Activity {
     private static final int PAGE_TASK = 2;
     private static final int PAGE_HISTORY = 3;
     private static final int PAGE_SETTINGS = 4;
+
+    private static final String[] PAGE_TITLES = {"刷写", "分区", "任务", "历史", "设置"};
+
+    private static final String GITHUB_URL = "https://github.com/shibry88-netizen/ROM2CardFlash";
 
     /** 引导链：换内核、修快充 / 相机 / 指纹时的最小集合 */
     private static final String[] BOOT_PART_LIST = {
@@ -96,6 +98,9 @@ public class MainActivity extends Activity {
     private String extractedDir;
     private String inputName;
     private String outputName;
+    /** 输出位置是不是用户自己选的；否则就是按包名自动建在「下载」里的。 */
+    private boolean outputPicked;
+    private long inputBytes = -1;
     private Planner.Plan plan;
     private String rootPatchSource;
     private int seenSeq = -1;
@@ -105,82 +110,101 @@ public class MainActivity extends Activity {
     private FrameLayout pageHost;
     private final View[] pages = new View[5];
     private final ScrollView[] pageScrolls = new ScrollView[5];
-    private CapsuleTabs tabs;
-    private M3TopBar topBar;
+    private AsTabBar tabs;
+    private AsNavBar nav;
     private int currentPage = PAGE_HOME;
-    private int textPadTop;
+    private int navHeight;
+    private int tabHeight;
 
     // 首页
-    private TextView tvInput;
-    private TextView tvOutput;
-    private GlassButton btnAnalyze;
-    private GlassButton btnZip;
-    private GlassButton btnDir;
-    private GlassButton btnOut;
-    private GlassButton btnConvert;
-    private TextView btnClear;
+    private View pickerCard;
+    private TextView pickerTitle;
+    private TextView pickerSub;
+    private AsCard packageCard;
+    private TextView pkgKind;
+    private TextView pkgState;
+    private TextView pkgSize;
+    private TextView pkgName;
+    private TextView pkgPath;
+    private TextView statParts;
+    private TextView statOut;
+    private TextView statScript;
+    private AsSegmented scopeSeg;
+    private TextView scopeHint;
+    private AsButton btnAnalyze;
+    private TextView homeFoot;
 
     // 分区页
-    private TextView tvSummary;
-    private TextView statIn;
-    private TextView statSkip;
-    private TextView statSize;
-    private Pill pillCount;
-    private SegControl seg;
+    private TextView partsEyebrow;
+    private AsSegmented filterSeg;
+    private TextView selCountText;
+    private TextView selBytesText;
+    private TextView selectAllLink;
     private LinearLayout listLayout;
     private LinearLayout altLayout;
+    private TextView altTitle;
+    private TextView partsNote;
+    private TextView partsFoot;
+    private LinearLayout presetRow;
+    private final TextView[] presetChips = new TextView[4];
+    private AsButton btnConvert;
     private int filter;
     /** 勾选后重画列表时不要重新播入场动画，否则每点一下整页都在闪 */
     private boolean suppressAnim;
-    private TextView tvSelInfo;
-    private TextView chipDefault;
-    private TextView chipBoot;
-    private TextView chipSystem;
-    private TextView chipAll;
     /** 勾选的分区名（小写、无 _a/_b 后缀） */
     private final LinkedHashSet<String> chosen = new LinkedHashSet<>();
     /** 用户是否动过勾选；没动过就走默认规则 */
     private boolean customSel;
+    /** 分析前先点的预设：-1 无、0 默认、1 仅引导、2 全部、3 仅系统 */
+    private int pendingPreset = -1;
 
     // 任务页
-    private TextView tvPct;
-    private TextView tvTaskText;
-    private LiquidBar bar;
-    private TextView statDone;
-    private TextView statTotal;
-    private TextView statTime;
+    private AsRing ring;
+    private TextView pctNum;
+    private TextView pctUnit;
+    private TextView ringLabel;
+    private TextView taskTitle;
+    private TextView taskSub;
     private TextView tvLog;
+    private final AsStepDot[] stepDots = new AsStepDot[4];
+    private final TextView[] stepVals = new TextView[4];
+    private AsButton taskPrimary;
+    private AsButton taskSecondary;
     private final List<String> logs = new ArrayList<>();
     private long convertStart;
+    private String lastResultMessage;
     /** 最近一次确定进度；-1 表示还没有拿到百分比 */
     private int lastPct = -1;
     private final Handler ticker = new Handler(Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
-            if (!busy && convertStart == 0) return;
-            long sec = (System.currentTimeMillis() - convertStart) / 1000;
-            if (statTime != null) {
-                statTime.setText(sec < 60 ? (sec + " 秒")
-                        : (sec / 60 + " 分 " + (sec % 60) + " 秒"));
+            if (!busy) return;
+            long sec = Math.max(0, (System.currentTimeMillis() - convertStart) / 1000);
+            if (taskSub != null) {
+                String head = plan == null ? "正在读取" : plan.includeCount() + " 个分区";
+                taskSub.setText(head + " · 已用 " + fmtDur(sec));
             }
-            if (busy) ticker.postDelayed(this, 1000);
+            ticker.postDelayed(this, 1000);
         }
     };
 
     // 设置页
-    private SwitchRow swWipe;
-    private SwitchRow swRecovery;
-    private SwitchRow swVerify;
-    private SwitchRow swFastboot;
-    private SwitchRow swFirmware;
+    private AsSwitch swWipe;
+    private AsSwitch swRecovery;
+    private AsSwitch swVerify;
+    private AsSwitch swFastboot;
+    private AsSwitch swFirmware;
+    private TextView cacheValue;
+    private TextView outputValue;
 
     // 历史页
     private HistoryStore history;
     private File historyFile;
     private LinearLayout historyList;
-    private Pill historyCount;
-    private TextView btnClearHistory;
+    private TextView historyEyebrow;
+    private TextView clearHistoryBtn;
+    private View historyEmpty;
     /** 当前恢复自哪条历史；改过勾选或换了包就不再对应 */
     private long activeHistoryId;
 
@@ -225,6 +249,7 @@ public class MainActivity extends Activity {
             rootPatchSource = savedInstanceState.getString("rootpatch");
             inputName = savedInstanceState.getString("inputName");
             outputName = savedInstanceState.getString("outputName");
+            inputBytes = savedInstanceState.getLong("inputBytes", -1);
             seenSeq = savedInstanceState.getInt("seenSeq", -1);
         }
         if (Build.VERSION.SDK_INT >= 33
@@ -265,6 +290,15 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onBackPressed() {
+        if (currentPage != PAGE_HOME) {
+            showPage(PAGE_HOME, true);
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         if (treeUri != null) outState.putString("tree", treeUri.toString());
@@ -274,6 +308,7 @@ public class MainActivity extends Activity {
         if (rootPatchSource != null) outState.putString("rootpatch", rootPatchSource);
         if (inputName != null) outState.putString("inputName", inputName);
         if (outputName != null) outState.putString("outputName", outputName);
+        outState.putLong("inputBytes", inputBytes);
         outState.putInt("seenSeq", seenSeq);
     }
 
@@ -283,16 +318,25 @@ public class MainActivity extends Activity {
     }
 
     private int dp(int v) {
-        return Ui.dp(this, v);
+        return As.dp(this, v);
     }
 
     private static String fmtSize(long bytes) {
         if (bytes <= 0) return "—";
         if (bytes >= 1024L * 1024 * 1024) {
-            return String.format(java.util.Locale.ROOT, "%.1f GB", bytes / 1073741824.0);
+            return String.format(Locale.ROOT, "%.1f GB", bytes / 1073741824.0);
         }
         if (bytes >= 1024L * 1024) return (bytes / 1048576) + " MB";
         return ((bytes + 1023) / 1024) + " KB";
+    }
+
+    private static String fmtDur(long sec) {
+        if (sec < 60) return sec + " 秒";
+        return (sec / 60) + " 分 " + (sec % 60) + " 秒";
+    }
+
+    private void toast(String s) {
+        AsToast.show(this, s);
     }
 
     // ---------------------------------------------------------------- 窗口
@@ -301,48 +345,26 @@ public class MainActivity extends Activity {
         Window w = getWindow();
         w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         w.setStatusBarColor(0x00000000);
-        w.setNavigationBarColor(Ui.SURFACE_CONT);
+        w.setNavigationBarColor(As.BG);
         int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
         if (Build.VERSION.SDK_INT >= 23) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
         if (Build.VERSION.SDK_INT >= 26) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
         w.getDecorView().setSystemUiVisibility(flags);
-
-        int res = getResources().getIdentifier("status_bar_height", "dimen", "android");
-        int sb = res > 0 ? getResources().getDimensionPixelSize(res) : dp(24);
-        textPadTop = sb + dp(10);
     }
 
     // ---------------------------------------------------------------- 骨架
 
     private void buildUi() {
+        int status = As.statusBar(this);
+        navHeight = status + dp(36);
+        tabHeight = dp(56);
+
         FrameLayout root = new FrameLayout(this);
-        root.addView(new com.rom2card.flash.ui.AuroraBackground(this),
-                new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT));
+        root.setBackgroundColor(As.BG);
 
-        LinearLayout column = new LinearLayout(this);
-        column.setOrientation(LinearLayout.VERTICAL);
-        // 底部导航是叠在 root 上的，这里留出它的高度，否则页面底部（含 FAB）会被盖住
-        column.setPadding(0, 0, 0, dp(80));
-        root.addView(column, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        // M3 Large Top App Bar：滚动时标题收缩、副标题淡出
-        topBar = new M3TopBar(this, "线刷卡刷助手",
-                "线刷包 → TWRP / SHRP 卡刷包", Math.max(0, textPadTop - dp(2)));
-        topBar.addAction(R.drawable.ic_help, new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                showHelp();
-            }
-        });
-        column.addView(topBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // 页面容器
         pageHost = new FrameLayout(this);
-        column.addView(pageHost, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(pageHost, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         pages[PAGE_HOME] = buildHome();
         pages[PAGE_PARTS] = buildParts();
@@ -355,16 +377,21 @@ public class MainActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
 
-        // M3 NavigationBar：贴底、全宽、80dp
+        nav = new AsNavBar(this, status);
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, navHeight);
+        nlp.gravity = Gravity.TOP;
+        root.addView(nav, nlp);
+
         String[] labels = {"首页", "分区", "任务", "历史", "设置"};
-        int[] icons = {R.drawable.ic_home, R.drawable.ic_parts,
-                R.drawable.ic_task, R.drawable.ic_history, R.drawable.ic_gear};
-        tabs = new CapsuleTabs(this, labels, icons);
+        int[] icons = {R.drawable.as_import, R.drawable.as_parts,
+                R.drawable.as_task, R.drawable.as_history, R.drawable.as_gear};
+        tabs = new AsTabBar(this, labels, icons);
         FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(80));
+                ViewGroup.LayoutParams.MATCH_PARENT, tabHeight);
         tlp.gravity = Gravity.BOTTOM;
         root.addView(tabs, tlp);
-        tabs.setOnTab(new CapsuleTabs.OnTab() {
+        tabs.setOnTab(new AsTabBar.OnTab() {
             @Override
             public void onTab(int index) {
                 showPage(index, true);
@@ -378,8 +405,25 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         sv.setClipToPadding(false);
         sv.setVerticalScrollBarEnabled(false);
-        sv.setPadding(dp(16), dp(10), dp(16), dp(28));
+        sv.setFillViewport(true);
+        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        sv.setPadding(dp(20), navHeight + dp(8), dp(20), tabHeight + dp(28));
+        sv.setOnScrollChangeListener(new View.OnScrollChangeListener() {
+            @Override
+            public void onScrollChange(View v, int sx, int sy, int ox, int oy) {
+                if (v == pages[currentPage] && nav != null) {
+                    nav.setFade(As.clamp((sy - dp(2)) / (float) dp(34), 0f, 1f));
+                }
+            }
+        });
         return sv;
+    }
+
+    private LinearLayout column(ScrollView sv) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(col);
+        return col;
     }
 
     private void showPage(int idx, boolean animate) {
@@ -389,47 +433,50 @@ public class MainActivity extends Activity {
         View out = pages[currentPage];
         currentPage = idx;
         if (tabs != null && tabs.selected() != idx) tabs.setSelected(idx, animate);
-        if (topBar != null) topBar.bind(pageScrolls[idx]);
 
-        if (!animate || !Ui.animationsEnabled(this)) {
+        if (nav != null) {
+            nav.setTitle(PAGE_TITLES[idx]);
+            ScrollView sv = pageScrolls[idx];
+            int y = sv == null ? 0 : sv.getScrollY();
+            nav.setFade(As.clamp((y - dp(2)) / (float) dp(34), 0f, 1f));
+        }
+
+        if (!animate || !com.rom2card.flash.ui.Ui.animationsEnabled(this)) {
             out.setVisibility(View.GONE);
             out.setAlpha(1f);
+            out.setTranslationY(0f);
             out.setScaleX(1f);
             out.setScaleY(1f);
             in.setVisibility(View.VISIBLE);
             in.setAlpha(1f);
+            in.setTranslationY(0f);
             in.setScaleX(1f);
             in.setScaleY(1f);
-            in.setTranslationX(0f);
             return;
         }
 
-        // M3 fade-through：旧页快速缩小淡出，新页稍后放大淡入
+        // 官网原型：旧页淡出，新页从下方 10dp 处浮起
         in.animate().cancel();
         out.animate().cancel();
         in.setVisibility(View.VISIBLE);
         in.setAlpha(0f);
-        in.setScaleX(1.03f);
-        in.setScaleY(1.03f);
-        in.setTranslationX(0f);
-        in.animate().alpha(1f).scaleX(1f).scaleY(1f)
-                .setStartDelay(90).setDuration(280)
-                .setInterpolator(Interp.expressive()).start();
+        in.setTranslationY(dp(10));
+        in.setScaleX(0.994f);
+        in.setScaleY(0.994f);
+        in.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                .setDuration(340).setInterpolator(As.EASE).start();
 
-        out.animate().alpha(0f).scaleX(0.97f).scaleY(0.97f)
-                .setDuration(110).setInterpolator(Interp.standard())
+        out.animate().alpha(0f).setDuration(170).setInterpolator(As.EASE)
                 .withEndAction(new Runnable() {
                     @Override
                     public void run() {
                         out.setVisibility(View.GONE);
                         out.setAlpha(1f);
-                        out.setScaleX(1f);
-                        out.setScaleY(1f);
                     }
                 }).start();
     }
 
-    // ---------------------------------------------------------------- 首页
+    // ---------------------------------------------------------------- 排版零件
 
     private LinearLayout.LayoutParams lp(int w, int h, int top) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
@@ -437,123 +484,239 @@ public class MainActivity extends Activity {
         return p;
     }
 
-    private TextView label(String text, float size, int color, boolean bold) {
-        TextView v = new TextView(this);
-        v.setText(text);
-        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
-        v.setTypeface(Ui.font(bold ? Typeface.BOLD : Typeface.NORMAL));
-        v.setTextColor(color);
-        v.setIncludeFontPadding(false);
+    private LinearLayout.LayoutParams lpH(int w, int h, int left) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
+        if (left != 0) p.leftMargin = dp(left);
+        return p;
+    }
+
+    private TextView eyebrow(LinearLayout col, String text, int dotColor) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, 0, 0, dp(9));
+
+        FrameLayout wrap = new FrameLayout(this);
+        if (dotColor != 0) {
+            View halo = new View(this);
+            halo.setBackground(dotOval(0x2434C759));
+            FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(dp(12), dp(12));
+            hlp.gravity = Gravity.CENTER;
+            wrap.addView(halo, hlp);
+
+            View dot = new View(this);
+            dot.setBackground(dotOval(dotColor));
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(6), dp(6));
+            dlp.gravity = Gravity.CENTER;
+            wrap.addView(dot, dlp);
+        } else {
+            View dot = new View(this);
+            dot.setBackground(dotOval(0xFFC7C7CC));
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(6), dp(6));
+            dlp.gravity = Gravity.CENTER;
+            wrap.addView(dot, dlp);
+        }
+        row.addView(wrap, lpH(dp(13), dp(12), 0));
+
+        TextView tv = As.text(this, text, 12.5f, As.INK3, true);
+        tv.setLetterSpacing(0.005f);
+        tv.setPadding(dp(1), 0, 0, 0);
+        row.addView(tv);
+        col.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return tv;
+    }
+
+    private GradientDrawable dotOval(int color) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.OVAL);
+        d.setColor(color);
+        return d;
+    }
+
+    private TextView titleText(LinearLayout col, String text) {
+        TextView t = As.text(this, text, 34f, As.INK, true);
+        t.setLetterSpacing(-0.03f);
+        t.setLineSpacing(0, 1.06f);
+        col.addView(t);
+        return t;
+    }
+
+    private TextView lede(LinearLayout col, String text) {
+        TextView t = As.text(this, text, 14.5f, As.INK2, false);
+        t.setLineSpacing(dp(4), 1f);
+        t.setPadding(0, dp(8), 0, 0);
+        col.addView(t);
+        return t;
+    }
+
+    private void sectionLabel(LinearLayout col, String text) {
+        TextView t = As.text(this, text, 13f, As.INK3, true);
+        t.setLetterSpacing(0.005f);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.leftMargin = dp(4);
+        p.topMargin = dp(28);
+        p.bottomMargin = dp(9);
+        col.addView(t, p);
+    }
+
+    private View hline(int leftInset) {
+        View v = new View(this);
+        v.setBackgroundColor(0x12000000);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, As.dp(this, 0.5f)));
+        p.leftMargin = dp(leftInset);
+        v.setLayoutParams(p);
         return v;
     }
+
+    private TextView tag(String text, boolean warn) {
+        TextView t = As.text(this, text, 10f, warn ? 0xFFA86400 : As.INK2, true);
+        t.setPadding(dp(6), dp(2), dp(6), dp(2));
+        t.setBackground(As.fill(this, warn ? 0x24FF9F0A : 0xFFF2F2F4, 5));
+        t.setLetterSpacing(0.01f);
+        return t;
+    }
+
+    private void setPill(TextView v, String text, int bg, int fg) {
+        v.setText(text);
+        v.setTextColor(fg);
+        v.setBackground(As.fill(this, bg, 7));
+    }
+
+    // ---------------------------------------------------------------- 首页
 
     private View buildHome() {
         ScrollView sv = page();
         pageScrolls[PAGE_HOME] = sv;
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        sv.addView(col);
+        LinearLayout col = column(sv);
 
-        // ① 来源：tonal 卡，整页视觉重心
-        GlassCard inCard = new GlassCard(this);
-        inCard.style(GlassCard.TONAL);
-        inCard.setRadius(24);
-        col.addView(inCard, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+        String model = Build.MODEL == null ? "" : Build.MODEL.toUpperCase(Locale.ROOT);
+        if (model.length() > 18) model = "本机";
+        eyebrow(col, (model.isEmpty() ? "本机" : model) + " · 全离线转换", As.GREEN);
+        titleText(col, "刷写");
+        lede(col, "线刷包 → TWRP / SHRP 卡刷包，全程在手机上完成。");
 
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        inCard.addView(titleRow);
+        // ① 选包：整块可点，弹出 iOS 风格的选择表
+        pickerCard = new AsCard(this);
+        ((AsCard) pickerCard).padding(18, 18, 18, 18);
+        ((LinearLayout) pickerCard).setOrientation(LinearLayout.HORIZONTAL);
+        ((LinearLayout) pickerCard).setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView t = label("导入线刷包", 21f, Ui.ON_PRIMARY_CONTAINER, true);
-        t.setLetterSpacing(-0.01f);
-        titleRow.addView(t, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        titleRow.addView(Pill.make(this, "zip / tgz", Ui.PRIMARY));
+        FrameLayout iconBox = new FrameLayout(this);
+        iconBox.setBackground(As.vertical(this, 0xFFEAF4FF, 0xFFDFEEFF, 14));
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(As.icon(this, R.drawable.as_import, As.BLUE));
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(23), dp(23));
+        ilp.gravity = Gravity.CENTER;
+        iconBox.addView(icon, ilp);
+        ((LinearLayout) pickerCard).addView(iconBox, lpH(dp(46), dp(46), 0));
 
-        TextView hint = label("官方包、官改包都行。直接选压缩包，或选解压后 images 的上一级目录。",
-                13f, Ui.alpha(Ui.ON_PRIMARY_CONTAINER, 0.72f), false);
-        hint.setLineSpacing(dp(4), 1f);
-        hint.setPadding(0, dp(8), 0, dp(16));
-        inCard.addView(hint);
+        LinearLayout pickText = new LinearLayout(this);
+        pickText.setOrientation(LinearLayout.VERTICAL);
+        pickerTitle = As.text(this, "选择线刷包", 16f, As.INK, true);
+        pickerTitle.setSingleLine(true);
+        pickerTitle.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        pickerSub = As.text(this, "压缩包，或包含 images 的文件夹", 13f, As.INK2, false);
+        pickerSub.setPadding(0, dp(3), 0, 0);
+        pickerSub.setSingleLine(true);
+        pickerSub.setEllipsize(TextUtils.TruncateAt.END);
+        pickText.addView(pickerTitle);
+        pickText.addView(pickerSub);
+        LinearLayout.LayoutParams ptlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ptlp.leftMargin = dp(14);
+        ((LinearLayout) pickerCard).addView(pickText, ptlp);
 
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        inCard.addView(row);
+        ImageView chev = new ImageView(this);
+        chev.setImageDrawable(As.icon(this, R.drawable.as_chevron, As.CHEVRON));
+        ((LinearLayout) pickerCard).addView(chev, lpH(dp(18), dp(18), 8));
 
-        btnZip = GlassButton.primary(this, "选择文件");
-        btnZip.setCorner(26);
-        btnDir = GlassButton.ghost(this, "选择目录");
-        btnDir.setVariant(GlassButton.OUTLINED);
-        btnDir.setCorner(26);
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, dp(52), 1f);
-        blp.rightMargin = dp(10);
-        row.addView(btnZip, blp);
-        row.addView(btnDir, new LinearLayout.LayoutParams(0, dp(52), 1f));
-
-        btnZip.setOnClickListener(new View.OnClickListener() {
+        pickerCard.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                pickArchive();
+                if (busy) return;
+                showPickSheet();
             }
         });
-        btnDir.setOnClickListener(new View.OnClickListener() {
+        As.press(pickerCard);
+        col.addView(pickerCard, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 26));
+
+        // ② 当前包信息
+        packageCard = new AsCard(this);
+        packageCard.padding(18, 18, 18, 4);
+        packageCard.setVisibility(View.GONE);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        pkgKind = As.pill(this, "压缩包", As.BLUE_SOFT, 0xFF0064C8);
+        pkgState = As.pill(this, "待分析", 0xFFF0F0F2, As.INK2);
+        head.addView(pkgKind);
+        head.addView(pkgState, lpH(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 8));
+        View headSpace = new View(this);
+        head.addView(headSpace, new LinearLayout.LayoutParams(0, 1, 1f));
+        pkgSize = As.text(this, "", 12.5f, As.INK3, false);
+        head.addView(pkgSize);
+        packageCard.addView(head);
+
+        pkgName = As.text(this, "", 19f, As.INK, true);
+        pkgName.setLetterSpacing(-0.015f);
+        pkgName.setMaxLines(2);
+        pkgName.setEllipsize(TextUtils.TruncateAt.END);
+        pkgName.setLineSpacing(dp(3), 1f);
+        pkgName.setPadding(0, dp(11), 0, 0);
+        packageCard.addView(pkgName);
+
+        pkgPath = As.text(this, "", 12.5f, As.INK3, false);
+        pkgPath.setTypeface(As.mono(this));
+        pkgPath.setSingleLine(true);
+        pkgPath.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        pkgPath.setPadding(0, dp(5), 0, 0);
+        packageCard.addView(pkgPath);
+
+        View split = new View(this);
+        split.setBackgroundColor(0x12000000);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, As.dp(this, 0.5f)));
+        slp.topMargin = dp(16);
+        packageCard.addView(split, slp);
+
+        LinearLayout stats = new LinearLayout(this);
+        stats.setOrientation(LinearLayout.HORIZONTAL);
+        stats.setGravity(Gravity.CENTER_VERTICAL);
+        stats.setPadding(0, dp(12), 0, dp(14));
+        statParts = pkgStat(stats, "分区");
+        stats.addView(vline());
+        statOut = pkgStat(stats, "输出");
+        stats.addView(vline());
+        statScript = pkgStat(stats, "脚本");
+        packageCard.addView(stats);
+        col.addView(packageCard, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 14));
+
+        // ③ 刷写范围（分析前先记住，分析完自动应用）
+        scopeSeg = new AsSegmented(this, new String[]{"默认", "仅引导", "全部"});
+        scopeSeg.setIndex(0, false);
+        scopeSeg.setOnSeg(new AsSegmented.OnSeg() {
             @Override
-            public void onClick(View v) {
-                pickTree();
+            public void onSeg(int index) {
+                onScope(index);
             }
         });
+        col.addView(scopeSeg, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(34), 24));
 
-        tvInput = label("尚未选择线刷包", 13f, Ui.alpha(Ui.ON_PRIMARY_CONTAINER, 0.8f), false);
-        tvInput.setLineSpacing(dp(3), 1f);
-        tvInput.setPadding(0, dp(14), 0, 0);
-        inCard.addView(tvInput);
+        scopeHint = As.text(this, "", 12f, As.INK3, false);
+        scopeHint.setLineSpacing(dp(4), 1f);
+        scopeHint.setPadding(dp(5), dp(10), dp(5), 0);
+        col.addView(scopeHint);
+        updateScopeHint();
 
-        btnClear = label("清理解压缓存", 12.5f, Ui.PRIMARY, true);
-        btnClear.setPadding(0, dp(12), 0, 0);
-        btnClear.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ArchiveExtractor.clean(MainActivity.this);
-                extractedDir = null;
-                Toast.makeText(MainActivity.this, "缓存已清理", Toast.LENGTH_SHORT).show();
-            }
-        });
-        inCard.addView(btnClear);
-
-        // ② 输出：描边卡，弱于来源
-        GlassCard outCard = new GlassCard(this);
-        outCard.style(GlassCard.OUTLINED);
-        col.addView(outCard, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 12));
-
-        outCard.addView(label("保存到", 16f, Ui.ON_SURFACE, true));
-        TextView oh = label("不选也行，默认存到系统「下载」目录。",
-                12.5f, Ui.ON_SURFACE_VAR, false);
-        oh.setLineSpacing(dp(3), 1f);
-        oh.setPadding(0, dp(5), 0, dp(12));
-        outCard.addView(oh);
-
-        btnOut = GlassButton.tonal(this, "选择保存位置");
-        btnOut.setCorner(23);
-        outCard.addView(btnOut, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
-        btnOut.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pickOutput();
-            }
-        });
-
-        tvOutput = label("", 12.5f, Ui.ON_SURFACE_VAR, false);
-        tvOutput.setPadding(0, dp(10), 0, 0);
-        outCard.addView(tvOutput);
-
-        // ③ 主操作
-        btnAnalyze = GlassButton.primary(this, "分析包内容");
-        btnAnalyze.setCorner(28);
-        col.addView(btnAnalyze, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(58), 16));
+        btnAnalyze = new AsButton(this, "分析包内容", AsButton.PRIMARY);
+        col.addView(btnAnalyze, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 22));
         btnAnalyze.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -565,20 +728,114 @@ public class MainActivity extends Activity {
             }
         });
 
-        // ④ 提示：tertiary 容器，最弱一层
-        GlassCard note = new GlassCard(this);
-        note.style(GlassCard.TERTIARY);
-        col.addView(note, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 16));
-
-        TextView nt = label("刷入报错时，脚本会把日志写到 zip 同目录的 "
-                + "xxx.zip.rom2cf.log（只读时改写到 /sdcard/Download/rom2cf.log），"
-                + "连同 Recovery 日志一起发出来即可定位。",
-                12f, Ui.ON_TERTIARY_CONTAINER, false);
-        nt.setLineSpacing(dp(4), 1f);
-        note.addView(nt);
+        homeFoot = As.text(this,
+                "不写入 Recovery · 不自动重启 · 包内固件默认跳过",
+                12.5f, As.INK3, false);
+        homeFoot.setGravity(Gravity.CENTER);
+        homeFoot.setLineSpacing(dp(3), 1f);
+        homeFoot.setPadding(0, dp(14), 0, 0);
+        col.addView(homeFoot);
 
         return sv;
+    }
+
+    private TextView pkgStat(LinearLayout parent, String label) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        TextView l = As.text(this, label, 11.5f, As.INK3, false);
+        TextView v = As.text(this, "—", 16.5f, As.INK, true);
+        v.setLetterSpacing(-0.02f);
+        v.setPadding(0, dp(3), 0, 0);
+        cell.addView(l);
+        cell.addView(v);
+        parent.addView(cell, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return v;
+    }
+
+    private View vline() {
+        View v = new View(this);
+        v.setBackgroundColor(0x1F000000);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                Math.max(1, As.dp(this, 0.5f)), dp(26));
+        p.leftMargin = dp(14);
+        p.rightMargin = dp(14);
+        p.topMargin = dp(2);
+        v.setLayoutParams(p);
+        return v;
+    }
+
+    private void showPickSheet() {
+        AsSheet.sheet(this, "选择线刷包来源",
+                new String[]{"选择压缩包（.zip / .tgz）", "选择文件夹（images 的上一级）"},
+                new AsSheet.Run[]{
+                        new AsSheet.Run() {
+                            @Override
+                            public void run() {
+                                pickArchive();
+                            }
+                        },
+                        new AsSheet.Run() {
+                            @Override
+                            public void run() {
+                                pickTree();
+                            }
+                        }
+                }, null);
+    }
+
+    private void updateScopeHint() {
+        if (scopeHint == null) return;
+        int mode;
+        if (plan == null) {
+            mode = pendingPreset == 1 ? 1 : (pendingPreset == 2 ? 2 : 0);
+        } else if (scopeSeg != null && scopeSeg.index() >= 0) {
+            mode = scopeSeg.index();
+        } else if (customSel) {
+            scopeHint.setText("已自定义勾选：" + plan.includeCount()
+                    + " 个分区将写入，点分区页的「默认」可恢复。");
+            return;
+        } else {
+            mode = 0;
+        }
+        String s;
+        if (mode == 1) {
+            s = "只换 boot / init_boot / vendor_boot / dtbo / vbmeta，适合修快充、相机、指纹。";
+        } else if (mode == 2) {
+            s = "连固件分区一起写，风险最高；刷错 bootloader 会变砖。";
+        } else {
+            s = "系统 + 引导链，跳过固件与 recovery；保留数据升级用这个。";
+        }
+        if (plan == null && pendingPreset > 0) s = s + "（分析后生效）";
+        scopeHint.setText(s);
+    }
+
+    private void onScope(int index) {
+        if (index == 0) {
+            pendingPreset = plan == null ? 0 : -1;
+            customSel = false;
+            chosen.clear();
+            if (plan != null) {
+                applySelection();
+            } else {
+                syncScopeSeg(true);
+                syncPresetChips();
+                updateScopeHint();
+                toast("将按默认规则生成：系统 + 引导链");
+            }
+        } else if (index == 1) {
+            if (plan == null) {
+                pendingPreset = 1;
+                syncScopeSeg(true);
+                syncPresetChips();
+                updateScopeHint();
+                toast("分析后只写引导链");
+            } else {
+                pickOnly(BOOT_PART_LIST);
+            }
+        } else {
+            confirmSelectAll();
+        }
     }
 
     // ---------------------------------------------------------------- 分区页
@@ -586,222 +843,445 @@ public class MainActivity extends Activity {
     private View buildParts() {
         ScrollView sv = page();
         pageScrolls[PAGE_PARTS] = sv;
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        sv.addView(col);
+        LinearLayout col = column(sv);
 
-        // ① 摘要：三个数字先说话，细节放下面
-        GlassCard sum = new GlassCard(this);
-        col.addView(sum, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+        partsEyebrow = eyebrow(col, "尚未分析", 0);
+        titleText(col, "分区");
+        lede(col, "勾选要写进卡刷包的镜像，没勾的保持手机上现有版本。");
 
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        sum.addView(titleRow);
-
-        TextView t = label("分区清单", 18f, Ui.ON_SURFACE, true);
-        titleRow.addView(t, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        pillCount = Pill.make(this, "未分析", Ui.INK3);
-        titleRow.addView(pillCount);
-
-        LinearLayout stats = new LinearLayout(this);
-        stats.setOrientation(LinearLayout.HORIZONTAL);
-        stats.setPadding(0, dp(14), 0, 0);
-        sum.addView(stats);
-        statIn = bigStat(stats, "0", "写入");
-        statSkip = bigStat(stats, "0", "跳过");
-        statSize = bigStat(stats, "—", "预计大小");
-
-        tvSummary = label("", 12.5f, Ui.ON_SURFACE_VAR, false);
-        tvSummary.setLineSpacing(dp(4), 1f);
-        tvSummary.setPadding(0, dp(12), 0, 0);
-        tvSummary.setText("还没有分析。回到首页选择线刷包，点「分析包内容」。");
-        sum.addView(tvSummary);
-
-        // ② 自选分区
-        GlassCard selCard = new GlassCard(this);
-        selCard.style(GlassCard.OUTLINED);
-        col.addView(selCard, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 12));
-
-        selCard.addView(label("自己选分区", 16f, Ui.ON_SURFACE, true));
-        TextView sh = label("勾选要写进卡刷包的分区；脚本按勾选结果重新生成，没勾的保持现状。",
-                12.5f, Ui.ON_SURFACE_VAR, false);
-        sh.setLineSpacing(dp(3), 1f);
-        sh.setPadding(0, dp(5), 0, 0);
-        selCard.addView(sh);
-
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        chips.setPadding(0, dp(12), 0, 0);
-        selCard.addView(chips);
-
-        chipDefault = chip("默认");
-        chipBoot = chip("仅引导");
-        chipSystem = chip("仅系统");
-        chipAll = chip("全部");
-        addChip(chips, chipDefault);
-        addChip(chips, chipBoot);
-        addChip(chips, chipSystem);
-        addChip(chips, chipAll);
-
-        chipDefault.setOnClickListener(new View.OnClickListener() {
+        filterSeg = new AsSegmented(this, new String[]{"全部", "引导", "系统", "固件"});
+        filterSeg.setIndex(0, false);
+        filterSeg.setOnSeg(new AsSegmented.OnSeg() {
             @Override
-            public void onClick(View v) {
-                customSel = false;
-                chosen.clear();
-                applySelection();
+            public void onSeg(int index) {
+                filterSeg.setIndex(index, true);
+                filter = index;
+                renderPartList();
             }
         });
-        chipBoot.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pickOnly(BOOT_PART_LIST);
-            }
-        });
-        chipSystem.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                pickOnly(SYSTEM_PART_LIST);
-            }
-        });
-        chipAll.setOnClickListener(new View.OnClickListener() {
+        col.addView(filterSeg, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(34), 20));
+
+        // 汇总条：数字先说话
+        AsCard summary = new AsCard(this);
+        summary.padding(16, 13, 16, 13);
+        LinearLayout srow = new LinearLayout(this);
+        srow.setOrientation(LinearLayout.HORIZONTAL);
+        srow.setGravity(Gravity.CENTER_VERTICAL);
+        selCountText = As.text(this, "0", 26f, As.INK, true);
+        selCountText.setLetterSpacing(-0.04f);
+        srow.addView(selCountText);
+        TextView unit = As.text(this, "个写入", 13f, As.INK3, false);
+        srow.addView(unit, lpH(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 6));
+
+        View div = new View(this);
+        div.setBackgroundColor(0x1F000000);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                Math.max(1, As.dp(this, 0.5f)), dp(24));
+        dlp.leftMargin = dp(12);
+        dlp.rightMargin = dp(12);
+        srow.addView(div, dlp);
+
+        selBytesText = As.text(this, "0 MB", 13f, As.INK2, false);
+        srow.addView(selBytesText);
+
+        View space = new View(this);
+        srow.addView(space, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        selectAllLink = As.text(this, "全选", 13.5f, As.BLUE, true);
+        selectAllLink.setPadding(dp(8), dp(6), dp(2), dp(6));
+        selectAllLink.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 confirmSelectAll();
             }
         });
+        As.press(selectAllLink, 0.94f);
+        srow.addView(selectAllLink);
+        summary.addView(srow);
+        col.addView(summary, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 12));
 
-        tvSelInfo = label("", 12.5f, Ui.PRIMARY, false);
-        tvSelInfo.setLineSpacing(dp(3), 1f);
-        tvSelInfo.setPadding(0, dp(10), 0, 0);
-        tvSelInfo.setText("分析后可以在这里逐项勾选");
-        selCard.addView(tvSelInfo);
+        // 快捷预设：默认 / 仅引导 / 仅系统 / 全部
+        presetRow = new LinearLayout(this);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] presets = {"默认", "仅引导", "仅系统", "全部"};
+        for (int i = 0; i < presets.length; i++) {
+            final int at = i;
+            TextView chip = As.text(this, presets[i], 12f, As.INK2, false);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(dp(11), dp(7), dp(11), dp(7));
+            chip.setClickable(true);
+            As.press(chip, 0.94f);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    onPreset(at);
+                }
+            });
+            presetChips[i] = chip;
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (i > 0) p.leftMargin = dp(6);
+            presetRow.addView(chip, p);
+        }
+        col.addView(presetRow, lp(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10));
 
-        // ③ 过滤
-        seg = new SegControl(this, new String[]{"全部", "已选", "未选"});
-        seg.setIndex(0);
-        col.addView(seg, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(46), 14));
-        seg.setOnSeg(new SegControl.OnSeg() {
-            @Override
-            public void onSeg(int index) {
-                filter = index;
-                renderPartList();
-            }
-        });
-
-        // ④ 列表
         listLayout = new LinearLayout(this);
         listLayout.setOrientation(LinearLayout.VERTICAL);
         col.addView(listLayout, lp(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 12));
 
+        altTitle = As.text(this, "Root 修补镜像（可选）", 13f, As.INK3, true);
+        altTitle.setPadding(dp(4), dp(24), 0, dp(8));
+        altTitle.setVisibility(View.GONE);
+        col.addView(altTitle);
+
         altLayout = new LinearLayout(this);
         altLayout.setOrientation(LinearLayout.VERTICAL);
-        col.addView(altLayout, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 12));
+        col.addView(altLayout, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // ⑤ 次要动作（主操作改成右下角的悬浮按钮）
-        GlassButton share = GlassButton.text(this, "分享完整清单（排查用）");
-        col.addView(share, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(46), 8));
-        share.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (plan == null) {
-                    Toast.makeText(MainActivity.this, "还没有分析结果", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                Intent i = new Intent(Intent.ACTION_SEND);
-                i.setType("text/plain");
-                i.putExtra(Intent.EXTRA_SUBJECT, "ROM2CardFlash 分析清单");
-                i.putExtra(Intent.EXTRA_TEXT, plan.report());
-                try {
-                    startActivity(Intent.createChooser(i, "分享清单"));
-                } catch (Exception e) {
-                    copy(plan.report());
-                }
-            }
-        });
+        partsNote = As.text(this, "", 11.5f, As.INK3, false);
+        partsNote.setLineSpacing(dp(4), 1f);
+        partsNote.setPadding(dp(4), dp(10), dp(4), 0);
+        col.addView(partsNote);
 
-        // 主操作做成 extended FAB：列表再长也不用滚到底
-        FrameLayout wrap = new FrameLayout(this);
-        wrap.addView(sv, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        sv.setPadding(dp(16), dp(10), dp(16), dp(160));
-
-        btnConvert = GlassButton.primary(this, "生成卡刷包");
-        btnConvert.setCorner(20);
-        FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(58));
-        flp.gravity = Gravity.BOTTOM | Gravity.END;
-        flp.rightMargin = dp(18);
-        flp.bottomMargin = dp(16);
-        wrap.addView(btnConvert, flp);
+        btnConvert = new AsButton(this, "生成卡刷包", AsButton.PRIMARY);
+        col.addView(btnConvert, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 18));
         btnConvert.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 startConvert();
             }
         });
-        return wrap;
+
+        partsFoot = As.text(this, "", 12.5f, As.INK3, false);
+        partsFoot.setGravity(Gravity.CENTER);
+        partsFoot.setPadding(0, dp(14), 0, 0);
+        col.addView(partsFoot);
+
+        renderPartList();
+        return sv;
     }
 
-    /** 大数字统计块：28sp 数字 + 12sp 标签，三等分。 */
-    private TextView bigStat(LinearLayout parent, String value, String name) {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        parent.addView(col, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView v = label(value, 26f, Ui.ON_SURFACE, true);
-        v.setLetterSpacing(-0.02f);
-        col.addView(v);
-
-        TextView l = label(name, 12f, Ui.ON_SURFACE_VAR, false);
-        l.setPadding(0, dp(2), 0, 0);
-        col.addView(l);
-        return v;
-    }
-
-    private TextView chip(String text) {
-        TextView v = new TextView(this);
-        v.setText(text);
-        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        v.setTypeface(Ui.font(Typeface.BOLD));
-        v.setGravity(Gravity.CENTER);
-        v.setPadding(dp(12), dp(9), dp(12), dp(9));
-        v.setClickable(true);
-        styleChip(v, false);
-        return v;
-    }
-
-    private void addChip(LinearLayout parent, TextView v) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.rightMargin = dp(8);
-        parent.addView(v, lp);
-    }
-
-    /** M3 filter chip：选中是主色 12% 底 + 主色文字，未选是描边。 */
-    private void styleChip(TextView v, boolean on) {
-        if (v == null) return;
-        if (on) {
-            v.setBackground(Ui.round(this, Ui.alpha(Ui.PRIMARY, 0.13f), Ui.R_S));
-            v.setTextColor(Ui.PRIMARY);
+    private void onPreset(int at) {
+        if (plan == null) {
+            if (at == 0) {
+                pendingPreset = 0;
+                customSel = false;
+                chosen.clear();
+                toast("将按默认规则生成");
+            } else if (at == 1) {
+                pendingPreset = 1;
+                toast("分析后只写引导链");
+            } else if (at == 2) {
+                pendingPreset = 3;
+                toast("分析后只写系统分区");
+            } else {
+                confirmSelectAll();
+                return;
+            }
+            syncPresetChips();
+            syncScopeSeg(true);
+            updateScopeHint();
+            return;
+        }
+        if (at == 0) {
+            customSel = false;
+            chosen.clear();
+            applySelection();
+        } else if (at == 1) {
+            pickOnly(BOOT_PART_LIST);
+        } else if (at == 2) {
+            pickOnly(SYSTEM_PART_LIST);
         } else {
-            v.setBackground(Ui.strokeRound(this, 0x00000000, Ui.OUTLINE_VARIANT, Ui.R_S));
-            v.setTextColor(Ui.ON_SURFACE_VAR);
+            confirmSelectAll();
         }
     }
+
+    private String groupOf(Planner.Item it) {
+        if (it == null) return "fw";
+        if (it.alternative) return "alt";
+        String bp = Planner.partBase(it.partition);
+        for (String s : BOOT_PART_LIST) if (s.equals(bp)) return "boot";
+        for (String s : SYSTEM_PART_LIST) if (s.equals(bp)) return "sys";
+        return "fw";
+    }
+
+    private boolean matchesFilter(Planner.Item it) {
+        if (filter == 0) return true;
+        String g = groupOf(it);
+        if (filter == 1) return "boot".equals(g);
+        if (filter == 2) return "sys".equals(g);
+        return "fw".equals(g);
+    }
+
+    private int partitionCount() {
+        if (plan == null) return 0;
+        int n = 0;
+        for (Planner.Item it : plan.items) if (!it.alternative) n++;
+        return n;
+    }
+
+    private String scriptShort(Planner.Plan p) {
+        if (p == null) return "—";
+        if (p.scriptPath != null) {
+            int slash = p.scriptPath.lastIndexOf('/');
+            String name = slash >= 0 ? p.scriptPath.substring(slash + 1) : p.scriptPath;
+            int dot = name.lastIndexOf('.');
+            return dot > 0 ? name.substring(0, dot) : name;
+        }
+        return p.guessedFromNames ? "按文件名" : "—";
+    }
+
+    private void renderPartList() {
+        if (listLayout == null) return;
+        listLayout.removeAllViews();
+        altLayout.removeAllViews();
+
+        if (plan == null) {
+            partsEyebrow.setText("尚未分析");
+            selCountText.setText("0");
+            selBytesText.setText("0 MB");
+            btnConvert.setEnabled(false);
+            partsNote.setText("");
+            partsFoot.setText("先在首页选好线刷包并分析");
+            altTitle.setVisibility(View.GONE);
+
+            AsCard empty = new AsCard(this);
+            empty.padding(16, 26, 16, 26);
+            TextView a = As.text(this, "还没有分区清单", 15f, As.INK, true);
+            a.setGravity(Gravity.CENTER);
+            TextView b = As.text(this, "回到首页选择线刷包，点「分析包内容」。",
+                    12.5f, As.INK2, false);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(0, dp(8), 0, 0);
+            empty.addView(a);
+            empty.addView(b);
+            listLayout.addView(empty);
+            syncPresetChips();
+            syncScopeSeg(false);
+            updateScopeHint();
+            updateConvertLabel();
+            return;
+        }
+
+        int total = partitionCount();
+        partsEyebrow.setText("已分析 · " + total + " 个分区");
+        selCountText.setText(String.valueOf(plan.includeCount()));
+        selBytesText.setText(fmtSize(plan.totalPaddedBytes()));
+        btnConvert.setEnabled(!busy);
+
+        boolean hasAlt = false;
+        for (Planner.Item it : plan.items) if (it.alternative) hasAlt = true;
+        altTitle.setVisibility(hasAlt ? View.VISIBLE : View.GONE);
+
+        List<Planner.Item> items = new ArrayList<>();
+        for (Planner.Item it : plan.items) {
+            if (it.alternative) continue;
+            if (!matchesFilter(it)) continue;
+            items.add(it);
+        }
+
+        AsCard card = new AsCard(this);
+        card.setClipToOutline(true);
+        listLayout.addView(card);
+
+        int shown = 0;
+        for (final Planner.Item it : items) {
+            View row = partRow(it);
+            if (shown > 0) {
+                View line = new View(this);
+                line.setBackgroundColor(0x12000000);
+                LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, As.dp(this, 0.5f)));
+                llp.leftMargin = dp(44);
+                card.addView(line, llp);
+            }
+            card.addView(row);
+            if (shown < 12 && com.rom2card.flash.ui.Ui.animationsEnabled(this) && !suppressAnim) {
+                row.setAlpha(0f);
+                row.setTranslationY(dp(8));
+                row.animate().alpha(1f).translationY(0f)
+                        .setStartDelay(Math.min(240, shown * 20))
+                        .setDuration(300).setInterpolator(As.EASE).start();
+            }
+            shown++;
+        }
+
+        if (shown == 0) {
+            TextView empty = As.text(this,
+                    filter == 1 ? "这个包里没有引导分区"
+                            : filter == 2 ? "这个包里没有系统分区"
+                            : filter == 3 ? "这个包里没有固件分区" : "没有可显示的分区",
+                    13f, As.INK3, false);
+            empty.setGravity(Gravity.CENTER);
+            empty.setPadding(dp(16), dp(30), dp(16), dp(30));
+            card.addView(empty);
+        } else {
+            View line = new View(this);
+            line.setBackgroundColor(0x12000000);
+            card.addView(line, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, As.dp(this, 0.5f))));
+            TextView foot = As.text(this,
+                    "固件分区刷错会变砖，且卡刷写固件风险高于 fastboot，仅在明确需要时勾选。",
+                    11.5f, As.INK3, false);
+            foot.setLineSpacing(dp(3), 1f);
+            foot.setPadding(dp(16), dp(12), dp(16), dp(12));
+            card.addView(foot);
+        }
+
+        buildAlternatives();
+        updateSelInfo();
+        updateConvertLabel();
+        updatePartsFoot();
+    }
+
+    private View partRow(final Planner.Item it) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(58));
+        row.setPadding(dp(16), dp(9), dp(16), dp(9));
+
+        boolean can = selectable(it);
+        AsCheck check = new AsCheck(this);
+        check.setChecked(it.include);
+        if (!can) check.setAlpha(0.35f);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(23), dp(23));
+        clp.rightMargin = dp(13);
+        row.addView(check, clp);
+
+        LinearLayout main = new LinearLayout(this);
+        main.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout line1 = new LinearLayout(this);
+        line1.setOrientation(LinearLayout.HORIZONTAL);
+        line1.setGravity(Gravity.CENTER_VERTICAL);
+
+        String nameText = it.partition == null || it.partition.isEmpty() ? "?" : it.partition;
+        TextView name = As.text(this, nameText, 14f, it.include ? As.INK : As.INK2, false);
+        name.setTypeface(As.mono(this));
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        line1.addView(name, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        String g = groupOf(it);
+        if (it.blocked) {
+            line1.addView(tag("不可用", true));
+        } else if (it.unparsed) {
+            line1.addView(tag("未识别", true));
+        } else if ("sys".equals(g)) {
+            line1.addView(tag("系统", false));
+        } else if ("fw".equals(g)) {
+            line1.addView(tag("固件", true));
+        }
+        main.addView(line1);
+
+        String subText;
+        if (!it.include && !TextUtils.isEmpty(it.reason)) {
+            subText = it.reason;
+        } else if (!TextUtils.isEmpty(it.note)) {
+            subText = it.note;
+        } else {
+            subText = it.srcPath == null ? "（镜像缺失）" : it.srcPath;
+        }
+        TextView sub = As.text(this, subText, 11.5f, As.INK3, false);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        sub.setPadding(0, dp(2), 0, 0);
+        main.addView(sub);
+
+        row.addView(main, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView size = As.text(this, fmtSize(Math.max(it.rawSize, it.srcSize)),
+                12.5f, As.INK3, false);
+        row.addView(size, lpH(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 10));
+
+        if (can) {
+            row.setClickable(true);
+            As.press(row, 0.995f);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (busy) return;
+                    togglePart(it);
+                }
+            });
+        }
+        return row;
+    }
+
+    private void buildAlternatives() {
+        if (plan == null) return;
+        final List<Planner.Item> alts = plan.alternatives();
+        if (alts.isEmpty()) return;
+
+        AsCard card = new AsCard(this);
+        altLayout.addView(card);
+
+        addAltRow(card, null, "不使用（刷包内原版）", "");
+        for (Planner.Item it : alts) {
+            if (it.altTarget.isEmpty()) continue;
+            addAltRow(card, it, it.altLabel + " → " + it.altTarget,
+                    String.format(Locale.ROOT, "%.1f MB", it.paddedSize() / 1048576.0));
+        }
+    }
+
+    private void addAltRow(AsCard parent, final Planner.Item item, String label, String meta) {
+        final String src = item == null ? null : item.srcPath;
+        boolean on = src == null ? rootPatchSource == null : src.equals(rootPatchSource);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(16), dp(12), dp(16), dp(12));
+        row.setClickable(true);
+
+        AsCheck radio = new AsCheck(this);
+        radio.setRadio(true);
+        radio.setChecked(on);
+        row.addView(radio, new LinearLayout.LayoutParams(dp(23), dp(23)));
+
+        TextView tv = As.text(this, label, 13.5f, As.INK, false);
+        tv.setPadding(dp(12), 0, 0, 0);
+        row.addView(tv, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (!TextUtils.isEmpty(meta)) {
+            TextView m = As.text(this, meta, 11.5f, As.INK3, false);
+            row.addView(m);
+        }
+        parent.addView(row);
+        As.press(row, 0.995f);
+
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (busy) return;
+                if (src == null) {
+                    if (rootPatchSource == null) return;
+                    rootPatchSource = null;
+                } else {
+                    if (src.equals(rootPatchSource)) return;
+                    rootPatchSource = src;
+                }
+                analyze();
+            }
+        });
+    }
+
+    // ---------------------------------------------------------------- 选择逻辑
 
     private boolean selectable(Planner.Item it) {
         return it != null && !it.alternative && !it.unparsed && !it.blocked
                 && it.srcPath != null && it.srcSize > 0;
     }
 
-    /** 点一下某一行的勾选框：勾上 / 取消。 */
     private void togglePart(Planner.Item it) {
         if (plan == null || !selectable(it)) return;
         String bp = Planner.partBase(it.partition);
@@ -817,12 +1297,8 @@ public class MainActivity extends Activity {
         applySelection();
     }
 
-    /** 只选给定的这几个分区（不存在的自动忽略）。 */
-    private void pickOnly(String[] names) {
-        if (plan == null) {
-            Toast.makeText(this, "请先点「分析包内容」", Toast.LENGTH_SHORT).show();
-            return;
-        }
+    private boolean applyPreset(String[] names) {
+        if (plan == null) return false;
         Set<String> want = new LinkedHashSet<>(java.util.Arrays.asList(names));
         chosen.clear();
         for (Planner.Item it : plan.items) {
@@ -830,39 +1306,54 @@ public class MainActivity extends Activity {
             String bp = Planner.partBase(it.partition);
             if (want.contains(bp)) chosen.add(bp);
         }
-        if (chosen.isEmpty()) {
-            Toast.makeText(this, "这个包里没有对应的分区", Toast.LENGTH_SHORT).show();
+        if (chosen.isEmpty()) return false;
+        customSel = true;
+        applySelection();
+        return true;
+    }
+
+    private void pickOnly(String[] names) {
+        if (plan == null) {
+            toast("请先点「分析包内容」");
             return;
+        }
+        if (!applyPreset(names)) toast("这个包里没有对应的分区");
+    }
+
+    private void selectAllNow() {
+        if (plan == null) return;
+        chosen.clear();
+        for (Planner.Item it : plan.items) {
+            if (selectable(it)) chosen.add(Planner.partBase(it.partition));
         }
         customSel = true;
         applySelection();
     }
 
     private void confirmSelectAll() {
-        if (plan == null) {
-            Toast.makeText(this, "请先点「分析包内容」", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        Dialog d = GlassDialog.build(this, "选中全部分区？",
-                "全选会把固件分区（xbl / abl / modem / tz 等）一起写进卡刷包。\n\n"
-                        + "卡刷写 bootloader 中途断电会直接变砖，只有明确需要时才这么做；"
-                        + "只想修快充、换内核，用「仅引导」就够。",
-                "全选", new Runnable() {
-                    @Override
-                    public void run() {
-                        chosen.clear();
-                        for (Planner.Item it : plan.items) {
-                            if (selectable(it)) chosen.add(Planner.partBase(it.partition));
+        String msg = "全选会把固件分区（xbl / abl / modem / tz 等）一起写进卡刷包。\n\n"
+                + "卡刷写 bootloader 中途断电会直接变砖，只有明确需要时才这么做；"
+                + "只想修快充、换内核，用「仅引导」就够。";
+        Dialog d = AsSheet.sheet(this, msg, new String[]{"仍然全选"},
+                new AsSheet.Run[]{
+                        new AsSheet.Run() {
+                            @Override
+                            public void run() {
+                                if (plan == null) {
+                                    pendingPreset = 2;
+                                    syncPresetChips();
+                                    syncScopeSeg(true);
+                                    updateScopeHint();
+                                    toast("分析后全选");
+                                } else {
+                                    selectAllNow();
+                                }
+                            }
                         }
-                        customSel = true;
-                        applySelection();
-                    }
-                },
-                "取消", null);
-        GlassDialog.showAnimated(d);
+                }, new boolean[]{true});
+        d.setCanceledOnTouchOutside(true);
     }
 
-    /** 重算 include → 重画列表 / 摘要 / 按钮文案。不重新读包。 */
     private void applySelection() {
         if (plan == null) return;
         Planner.replan(plan, options());
@@ -870,54 +1361,86 @@ public class MainActivity extends Activity {
         renderPartList();
         suppressAnim = false;
         updateConvertLabel();
-        // 任务页的"将写入 N 个"也要跟着勾选走，否则切回任务页还是旧数字
-        if (tvTaskText != null) {
-            tvTaskText.setText(plan.includeCount() + " 个分区将写入，预计输出 "
-                    + fmtSize(plan.totalPaddedBytes()));
-        }
-        if (statTotal != null) statTotal.setText(String.valueOf(plan.includeCount()));
+        updateTaskSummary();
     }
 
     private void updateSelInfo() {
-        if (tvSelInfo == null) return;
         if (plan == null) {
-            tvSelInfo.setText("分析后可以在这里逐项勾选");
+            syncPresetChips();
+            syncScopeSeg(false);
+            updateScopeHint();
             return;
-        }
-        boolean system = false;
-        boolean boot = false;
-        for (Planner.Item it : plan.items) {
-            if (!it.include) continue;
-            String bp = Planner.partBase(it.partition);
-            if (bp.equals("super") || bp.equals("system") || bp.equals("vendor")) system = true;
-            if (bp.equals("boot") || bp.equals("init_boot") || bp.equals("vendor_boot")) boot = true;
         }
         StringBuilder sb = new StringBuilder();
         if (customSel) {
-            sb.append("只写 ");
-            int shown = 0;
-            for (Planner.Item it : plan.items) {
-                if (!it.include) continue;
-                if (shown > 0) sb.append(" · ");
-                sb.append(Planner.partBase(it.partition));
-                shown++;
-                if (shown >= 3) break;
+            if (!TextUtils.isEmpty(plan.customNote)) {
+                sb.append(plan.customNote);
+            } else {
+                sb.append("将写入 ").append(plan.includeCount()).append(" 个分区");
             }
-            if (plan.includeCount() > 3) sb.append(" 等 ").append(plan.includeCount()).append(" 个");
         } else {
             sb.append("默认规则：系统 + 引导链，跳过固件与 recovery");
         }
-        if (customSel && !system) {
-            sb.append(boot
-                    ? "\n只换引导链：适合修快充 / 相机 / 指纹"
-                    : "\n不含 system / vendor，刷完系统版本不变");
+        if (plan.guessedFromNames) {
+            sb.append("\n未找到刷机脚本，按文件名推断分区");
         }
-        tvSelInfo.setText(sb.toString());
+        if (plan.unusedBigBytes > 0) {
+            sb.append("\n⚠ 包内未使用 ").append(fmtSize(plan.unusedBigBytes)).append("：");
+            for (int i = 0; i < plan.unusedBigFiles.size() && i < 3; i++) {
+                if (i > 0) sb.append("；");
+                sb.append(plan.unusedBigFiles.get(i));
+            }
+            if (plan.unusedBigFiles.size() > 3) sb.append("；…");
+        }
+        for (String c : plan.criticalProblems) {
+            sb.append("\n⚠ ").append(c);
+        }
+        if (plan.customSelection) {
+            for (String w : plan.warnings) {
+                if (w.contains("固件分区")) {
+                    sb.append("\n⚠ ").append(w);
+                    break;
+                }
+            }
+        }
+        partsNote.setText(sb.toString());
+        partsNote.setTextColor(plan.criticalProblems.isEmpty() ? As.INK3 : As.RED);
+        syncPresetChips();
+        syncScopeSeg(true);
+        updateScopeHint();
+    }
 
-        styleChip(chipDefault, !customSel);
-        styleChip(chipBoot, chosenMatches(BOOT_PART_LIST));
-        styleChip(chipSystem, chosenMatches(SYSTEM_PART_LIST));
-        styleChip(chipAll, customSel && plan.includeCount() == selectableCount());
+    private void syncPresetChips() {
+        if (presetChips[0] == null) return;
+        boolean d = plan == null ? pendingPreset <= 0 : !customSel;
+        boolean b = plan == null ? pendingPreset == 1 : chosenMatches(BOOT_PART_LIST);
+        boolean s = plan == null ? pendingPreset == 3 : chosenMatches(SYSTEM_PART_LIST);
+        boolean a = plan == null ? pendingPreset == 2
+                : (customSel && plan.includeCount() == selectableCount());
+        boolean[] on = {d, b, s, a};
+        for (int i = 0; i < presetChips.length; i++) {
+            TextView c = presetChips[i];
+            c.setTextColor(on[i] ? As.BLUE : As.INK2);
+            c.setTypeface(on[i] ? As.medium(this) : As.regular(this));
+            c.setBackground(on[i] ? As.fill(this, As.BLUE_SOFT, 8) : null);
+        }
+    }
+
+    private void syncScopeSeg(boolean animate) {
+        if (scopeSeg == null) return;
+        int idx;
+        if (plan == null) {
+            idx = pendingPreset == 1 ? 1 : (pendingPreset == 2 ? 2 : 0);
+        } else if (!customSel) {
+            idx = 0;
+        } else if (chosenMatches(BOOT_PART_LIST)) {
+            idx = 1;
+        } else if (plan.includeCount() == selectableCount()) {
+            idx = 2;
+        } else {
+            idx = -1;
+        }
+        scopeSeg.setIndex(idx, animate);
     }
 
     private int selectableCount() {
@@ -930,8 +1453,7 @@ public class MainActivity extends Activity {
 
     private boolean chosenMatches(String[] names) {
         if (!customSel || plan == null) return false;
-        // 预设里有、但这个包里没有的分区（比如没有 vbmeta_vendor）不能算进"应选集合"，
-        // 否则永远匹配不上，快捷按钮就永远不高亮。
+        // 预设里有、但这个包里没有的分区不能算进"应选集合"，否则永远匹配不上
         Set<String> available = new java.util.HashSet<>();
         for (Planner.Item it : plan.items) {
             if (selectable(it)) available.add(Planner.partBase(it.partition));
@@ -949,289 +1471,30 @@ public class MainActivity extends Activity {
 
     private void updateConvertLabel() {
         if (btnConvert == null) return;
-        if (customSel && plan != null) {
-            btnConvert.setText("生成卡刷包 · " + plan.includeCount() + " 个分区");
+        if (plan != null && plan.includeCount() > 0) {
+            btnConvert.setText("生成卡刷包 · " + plan.includeCount() + " 个");
         } else {
             btnConvert.setText("生成卡刷包");
         }
     }
 
-    private void renderSummary() {
+    private void updatePartsFoot() {
+        if (partsFoot == null) return;
         if (plan == null) {
-            pillCount.update("未分析", Ui.INK3);
-            if (statIn != null) statIn.setText("0");
-            if (statSkip != null) statSkip.setText("0");
-            if (statSize != null) statSize.setText("—");
-            tvSummary.setText("还没有分析。回到首页选择线刷包，点「分析包内容」。");
+            partsFoot.setText("先在首页选好线刷包并分析");
             return;
         }
-        int total = plan.items.size();
-        int written = plan.includeCount();
-        int skipped = total - written;
-        pillCount.update(written + " / " + total, Ui.ACCENT);
-        if (statIn != null) statIn.setText(String.valueOf(written));
-        if (statSkip != null) statSkip.setText(String.valueOf(skipped));
-        if (statSize != null) statSize.setText(fmtSize(plan.totalPaddedBytes()));
-
-        StringBuilder sb = new StringBuilder();
-        if (plan.scriptPath != null) {
-            sb.append("\n映射来自 ").append(plan.scriptPath);
-        } else if (plan.guessedFromNames) {
-            sb.append("\n未找到刷机脚本，按文件名推断分区");
-        }
-        if (!plan.officialTool.isEmpty()) {
-            sb.append("\n包里自带 ").append(plan.officialTool).append("（命令加密，按文件名处理）");
-        }
-        if (plan.unusedBigBytes > 0) {
-            sb.append("\n⚠ 包内未使用 ").append(fmtSize(plan.unusedBigBytes)).append("：");
-            for (int i = 0; i < plan.unusedBigFiles.size() && i < 3; i++) {
-                if (i > 0) sb.append("；");
-                sb.append(plan.unusedBigFiles.get(i));
-            }
-            if (plan.unusedBigFiles.size() > 3) sb.append("；…");
-        }
-        for (String c : plan.criticalProblems) {
-            sb.append("\n⚠ ").append(c);
-        }
-        // 勾了固件分区必须在这张卡上就能看见，不能只藏在 warnings 里
-        if (plan.customSelection) {
-            for (String w : plan.warnings) {
-                if (w.contains("固件分区")) {
-                    sb.append("\n⚠ ").append(w);
-                    break;
-                }
-            }
-        }
-        tvSummary.setText(sb.toString());
-        tvSummary.setTextColor(plan.criticalProblems.isEmpty() ? Ui.INK2 : Ui.DANGER);
+        partsFoot.setText("预计输出 " + fmtSize(plan.totalPaddedBytes())
+                + " · 存放于" + outputDesc());
     }
 
-    private void renderPartList() {
-        listLayout.removeAllViews();
-        altLayout.removeAllViews();
-        renderSummary();
-        if (plan == null) return;
-
-        int shown = 0;
-        List<Planner.Item> items = new ArrayList<>();
-        for (Planner.Item it : plan.items) {
-            if (filter == 1 && !it.include) continue;
-            if (filter == 2 && it.include) continue;
-            items.add(it);
+    private void updateTaskSummary() {
+        if (taskTitle == null || taskSub == null || plan == null) return;
+        if (!busy) {
+            taskTitle.setText("已分析，可以开始生成");
+            taskSub.setText(plan.includeCount() + " 个分区 · 预计输出 "
+                    + fmtSize(plan.totalPaddedBytes()));
         }
-
-        GlassCard card = new GlassCard(this);
-        card.style(GlassCard.OUTLINED);
-        card.setContentPadding(0, dp(4), 0, dp(4));
-        listLayout.addView(card, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        for (final Planner.Item it : items) {
-            View row = partRow(it);
-            card.addView(row);
-            if (shown < 14 && Ui.animationsEnabled(this) && !suppressAnim) {
-                row.setAlpha(0f);
-                row.setTranslationY(dp(8));
-                row.animate().alpha(1f).translationY(0f)
-                        .setStartDelay(Math.min(260, shown * 22))
-                        .setDuration(300).setInterpolator(Interp.spring()).start();
-            }
-            if (items.indexOf(it) < items.size() - 1) {
-                View line = new View(this);
-                line.setBackgroundColor(Ui.LINE);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 0.7f)));
-                lp.leftMargin = dp(14);
-                lp.rightMargin = dp(14);
-                card.addView(line, lp);
-            }
-            shown++;
-        }
-
-        if (shown == 0) {
-            TextView empty = new TextView(this);
-            empty.setText(filter == 1 ? "还没有勾选任何分区" : "全部分区都已选上");
-            empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-            empty.setTextColor(Ui.ON_SURFACE_VAR);
-            empty.setPadding(dp(16), dp(20), dp(16), dp(20));
-            card.addView(empty);
-        }
-
-        buildAlternatives();
-        updateSelInfo();
-    }
-
-    private View partRow(final Planner.Item it) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(16), dp(13), dp(16), dp(13));
-
-        if (selectable(it)) {
-            M3Check dot = new M3Check(this);
-            dot.setChecked(it.include);
-            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(dp(20), dp(20));
-            dlp.rightMargin = dp(12);
-            row.addView(dot, 0, dlp);
-            row.setClickable(true);
-            row.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (busy) return;
-                    togglePart(it);
-                }
-            });
-        }
-
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        row.addView(col, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        LinearLayout line1 = new LinearLayout(this);
-        line1.setOrientation(LinearLayout.HORIZONTAL);
-        line1.setGravity(Gravity.CENTER_VERTICAL);
-        col.addView(line1);
-
-        TextView name = new TextView(this);
-        String title = it.alternative
-                ? it.altLabel + (it.altTarget.isEmpty() ? "" : " → " + it.altTarget)
-                : it.partition;
-        name.setText(TextUtils.isEmpty(title) ? "?" : title);
-        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        name.setTypeface(Ui.font(Typeface.BOLD));
-        name.setTextColor(it.include ? Ui.INK : Ui.INK2);
-        name.setIncludeFontPadding(false);
-        name.setSingleLine(true);
-        name.setEllipsize(TextUtils.TruncateAt.END);
-        line1.addView(name, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        String tag;
-        int color;
-        if (it.alternative) {
-            tag = "可选";
-            color = Ui.ACCENT2;
-        } else if (it.include) {
-            tag = "写入";
-            color = Ui.ACCENT;
-        } else if (it.blocked) {
-            tag = "跳过";
-            color = Ui.WARN;
-        } else {
-            tag = "跳过";
-            color = Ui.INK3;
-        }
-        line1.addView(Pill.make(this, tag, color));
-
-        TextView sub = new TextView(this);
-        String path = it.srcPath == null ? "（镜像缺失）" : it.srcPath;
-        sub.setText(path);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        sub.setTextColor(Ui.INK3);
-        sub.setSingleLine(true);
-        sub.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        sub.setPadding(0, dp(3), 0, 0);
-        col.addView(sub);
-
-        if (!it.include && !TextUtils.isEmpty(it.reason) && !it.alternative) {
-            TextView why = new TextView(this);
-            why.setText(it.reason);
-            why.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-            why.setTextColor(it.blocked ? Ui.WARN : Ui.INK3);
-            why.setPadding(0, dp(2), 0, 0);
-            col.addView(why);
-        }
-
-        TextView size = new TextView(this);
-        size.setText(fmtSize(Math.max(it.rawSize, it.srcSize)));
-        size.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        size.setTextColor(Ui.ON_SURFACE_VAR);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        slp.leftMargin = dp(10);
-        row.addView(size, slp);
-
-        return row;
-    }
-
-    private void buildAlternatives() {
-        if (plan == null) return;
-        final List<Planner.Item> alts = plan.alternatives();
-        if (alts.isEmpty()) return;
-
-        GlassCard card = new GlassCard(this);
-        card.style(GlassCard.OUTLINED);
-        altLayout.addView(card, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView t = new TextView(this);
-        t.setText("Root 修补镜像（可选）");
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        t.setTypeface(Ui.font(Typeface.BOLD));
-        t.setTextColor(Ui.INK);
-        t.setIncludeFontPadding(false);
-        card.addView(t);
-
-        TextView s = new TextView(this);
-        s.setText("单选，替换包内原版 boot / init_boot；不需要 Root 就选第一个");
-        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        s.setTextColor(Ui.INK3);
-        s.setPadding(0, dp(4), 0, dp(6));
-        card.addView(s);
-
-        addAltRow(card, null, "不使用（刷包内原版）", "");
-        for (Planner.Item it : alts) {
-            if (it.altTarget.isEmpty()) continue;
-            addAltRow(card, it, it.altLabel + " → " + it.altTarget,
-                    String.format(java.util.Locale.ROOT, "%.1f MB", it.paddedSize() / 1048576.0));
-        }
-    }
-
-    private void addAltRow(GlassCard parent, final Planner.Item item, String label, String meta) {
-        final String src = item == null ? null : item.srcPath;
-        boolean on = src == null ? rootPatchSource == null : src.equals(rootPatchSource);
-
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(11), 0, dp(11));
-        row.setClickable(true);
-
-        M3Radio dot = new M3Radio(this);
-        dot.setChecked(on);
-        row.addView(dot, new LinearLayout.LayoutParams(dp(20), dp(20)));
-
-        TextView tv = new TextView(this);
-        tv.setText(label);
-        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        tv.setTextColor(Ui.INK);
-        tv.setPadding(dp(10), 0, 0, 0);
-        row.addView(tv, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        if (!TextUtils.isEmpty(meta)) {
-            TextView m = new TextView(this);
-            m.setText(meta);
-            m.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-            m.setTextColor(Ui.INK3);
-            row.addView(m);
-        }
-        parent.addView(row);
-
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (src == null) {
-                    if (rootPatchSource == null) return;
-                    rootPatchSource = null;
-                } else {
-                    if (src.equals(rootPatchSource)) return;
-                    rootPatchSource = src;
-                }
-                analyze();
-            }
-        });
     }
 
     // ---------------------------------------------------------------- 任务页
@@ -1239,91 +1502,165 @@ public class MainActivity extends Activity {
     private View buildTask() {
         ScrollView sv = page();
         pageScrolls[PAGE_TASK] = sv;
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        sv.addView(col);
+        LinearLayout col = column(sv);
 
-        GlassCard card = new GlassCard(this);
-        card.setRadius(24);
-        col.addView(card, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+        eyebrow(col, "转换内核 v1.6", As.GREEN);
+        titleText(col, "任务");
 
-        tvPct = label("待开始", 38f, Ui.ON_SURFACE, true);
-        tvPct.setLetterSpacing(-0.03f);
-        card.addView(tvPct);
+        FrameLayout hero = new FrameLayout(this);
+        ring = new AsRing(this);
+        hero.addView(ring, new FrameLayout.LayoutParams(dp(166), dp(166)));
 
-        tvTaskText = label("选择线刷包 → 分析 → 生成卡刷包", 13.5f, Ui.ON_SURFACE_VAR, false);
-        tvTaskText.setLineSpacing(dp(3), 1f);
-        tvTaskText.setPadding(0, dp(6), 0, dp(18));
-        card.addView(tvTaskText);
+        LinearLayout center = new LinearLayout(this);
+        center.setOrientation(LinearLayout.VERTICAL);
+        center.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout pctRow = new LinearLayout(this);
+        pctRow.setOrientation(LinearLayout.HORIZONTAL);
+        pctRow.setGravity(Gravity.BOTTOM);
+        pctNum = As.text(this, "0", 40f, As.INK, true);
+        pctNum.setLetterSpacing(-0.05f);
+        pctUnit = As.text(this, "%", 20f, As.INK, true);
+        pctUnit.setPadding(0, 0, 0, dp(4));
+        pctRow.addView(pctNum);
+        pctRow.addView(pctUnit);
+        center.addView(pctRow);
 
-        bar = new LiquidBar(this);
-        card.addView(bar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+        ringLabel = As.text(this, "准备中", 12f, As.INK3, false);
+        ringLabel.setPadding(0, dp(5), 0, 0);
+        center.addView(ringLabel);
+        FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.gravity = Gravity.CENTER;
+        hero.addView(center, clp);
 
-        LinearLayout stats = new LinearLayout(this);
-        stats.setOrientation(LinearLayout.HORIZONTAL);
-        card.addView(stats, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+        FrameLayout heroWrap = new FrameLayout(this);
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(dp(166), dp(166));
+        hlp.gravity = Gravity.CENTER_HORIZONTAL;
+        heroWrap.addView(hero, hlp);
+        LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(174));
+        wrapLp.topMargin = dp(8);
+        col.addView(heroWrap, wrapLp);
+
+        taskTitle = As.text(this, "选择线刷包 → 分析 → 生成卡刷包", 17f, As.INK, true);
+        taskTitle.setGravity(Gravity.CENTER);
+        taskTitle.setLetterSpacing(-0.01f);
+        col.addView(taskTitle, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 6));
+
+        taskSub = As.text(this, "等待开始", 13f, As.INK2, false);
+        taskSub.setGravity(Gravity.CENTER);
+        taskSub.setPadding(0, dp(5), 0, 0);
+        col.addView(taskSub);
+
+        AsCard steps = new AsCard(this);
+        steps.padding(16, 2, 16, 2);
+        steps.setClipToOutline(true);
+        String[] names = {"解析包结构", "展开 sparse 镜像", "按偏移写入分区", "MD5 校验"};
+        for (int i = 0; i < names.length; i++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(42));
+
+            AsStepDot dot = new AsStepDot(this);
+            stepDots[i] = dot;
+            row.addView(dot, new LinearLayout.LayoutParams(dp(21), dp(21)));
+
+            TextView n = As.text(this, names[i], 14.5f, As.INK2, false);
+            n.setPadding(dp(12), 0, 0, 0);
+            row.addView(n, new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView val = As.text(this, "待开始", 12f, As.INK3, false);
+            stepVals[i] = val;
+            row.addView(val);
+
+            steps.addView(row);
+        }
+        col.addView(steps, lp(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 16));
 
-        statDone = stat(stats, "0", "已写分区");
-        statTotal = stat(stats, "0", "总分区");
-        statTime = stat(stats, "0 秒", "已用时");
-
-        // 日志：最低一层的表面，等宽字，像终端
-        TextView logTitle = label("实时日志", 14f, Ui.ON_SURFACE, true);
-        col.addView(logTitle, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 20));
-
-        tvLog = new TextView(this);
-        tvLog.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        tvLog.setTextColor(Ui.ON_SURFACE_VAR);
-        tvLog.setTypeface(Typeface.MONOSPACE);
+        AsCard logCard = new AsCard(this, 16);
+        logCard.padding(15, 12, 15, 12);
+        tvLog = As.text(this, "等待开始…", 11f, 0xFF8A8A90, false);
+        tvLog.setTypeface(As.mono(this));
         tvLog.setLineSpacing(dp(4), 1f);
-        tvLog.setText("等待开始…");
-        GlassCard logCard = new GlassCard(this);
-        logCard.style(GlassCard.OUTLINED);
-        logCard.setRadius(12);
-        logCard.setPadding(dp(14), dp(14), dp(14), dp(14));
+        tvLog.setMaxLines(4);
+        tvLog.setMinLines(3);
+        tvLog.setEllipsize(null);
         logCard.addView(tvLog);
         col.addView(logCard, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 8));
+                ViewGroup.LayoutParams.WRAP_CONTENT, 12));
 
-        GlassButton back = GlassButton.ghost(this, "回到分区清单");
-        back.setCorner(26);
-        col.addView(back, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 16));
-        back.setOnClickListener(new View.OnClickListener() {
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        taskSecondary = new AsButton(this, "后台运行", AsButton.WHITE);
+        actions.addView(taskSecondary, new LinearLayout.LayoutParams(dp(100), dp(52)));
+        taskPrimary = new AsButton(this, "查看分区", AsButton.PRIMARY);
+        actions.addView(taskPrimary, lpH(0, dp(52), 10));
+        ((LinearLayout.LayoutParams) taskPrimary.getLayoutParams()).width = 0;
+        ((LinearLayout.LayoutParams) taskPrimary.getLayoutParams()).weight = 1f;
+        col.addView(actions, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 12));
+
+        taskPrimary.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showPage(PAGE_PARTS, true);
+            }
+        });
+        taskSecondary.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (busy) {
+                    showPage(PAGE_HOME, true);
+                    return;
+                }
+                CharSequence t = taskSecondary.getText();
+                if ("分享".equals(t)) {
+                    shareOutput();
+                } else if ("复制报告".equals(t)) {
+                    copy(lastResultMessage == null ? "" : lastResultMessage);
+                } else {
+                    showPage(PAGE_HOME, true);
+                }
             }
         });
 
         return sv;
     }
 
-    private TextView stat(LinearLayout parent, String value, String label) {
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        parent.addView(col, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+    private void setStep(int index, int state, String value) {
+        if (index < 0 || index >= stepDots.length) return;
+        stepDots[index].setState(state);
+        stepVals[index].setText(value);
+    }
 
-        TextView v = new TextView(this);
-        v.setText(value);
-        v.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
-        v.setTypeface(Ui.font(Typeface.BOLD));
-        v.setTextColor(Ui.ON_SURFACE);
-        v.setIncludeFontPadding(false);
-        v.setLetterSpacing(-0.02f);
-        col.addView(v);
+    private void resetSteps() {
+        for (int i = 0; i < stepDots.length; i++) {
+            setStep(i, AsStepDot.TODO, "待开始");
+        }
+    }
 
-        TextView l = new TextView(this);
-        l.setText(label);
-        l.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        l.setTextColor(Ui.INK3);
-        l.setPadding(0, dp(3), 0, 0);
-        col.addView(l);
-        return v;
+    private void setPct(String text, boolean number) {
+        if (pctNum == null) return;
+        pctNum.setText(text);
+        pctNum.setTextSize(TypedValue.COMPLEX_UNIT_SP, number ? 40f : 26f);
+        pctUnit.setVisibility(number ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateStepsForProgress(int pct) {
+        if (pct >= 100) {
+            for (int i = 0; i < 4; i++) setStep(i, AsStepDot.DONE,
+                    i == 3 ? "已完成" : stepVals[i].getText().toString());
+            return;
+        }
+        setStep(0, AsStepDot.DONE, "0.4 s");
+        setStep(1, AsStepDot.DONE, "完成");
+        if (pct >= 0) {
+            setStep(2, AsStepDot.NOW, pct + "%");
+            setStep(3, AsStepDot.TODO, "待开始");
+        }
     }
 
     // ---------------------------------------------------------------- 历史页
@@ -1331,59 +1668,67 @@ public class MainActivity extends Activity {
     private View buildHistory() {
         ScrollView sv = page();
         pageScrolls[PAGE_HISTORY] = sv;
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        sv.addView(col);
+        LinearLayout col = column(sv);
 
-        // ① 说明卡：和首页的「导入线刷包」同一层级，用 tonal 面
-        GlassCard head = new GlassCard(this);
-        head.style(GlassCard.TONAL);
-        head.setRadius(24);
-        col.addView(head, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.BOTTOM);
 
-        LinearLayout titleRow = new LinearLayout(this);
-        titleRow.setOrientation(LinearLayout.HORIZONTAL);
-        titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(titleRow);
-
-        TextView t = label("解析历史", 21f, Ui.ON_PRIMARY_CONTAINER, true);
-        t.setLetterSpacing(-0.01f);
-        titleRow.addView(t, new LinearLayout.LayoutParams(0,
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        historyEyebrow = eyebrow(left, "保存 0 条 · 最多 20 条", 0);
+        titleText(left, "历史");
+        head.addView(left, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        historyCount = Pill.make(this, "0 条", Ui.PRIMARY);
-        titleRow.addView(historyCount);
 
-        TextView hint = label("解析过的一次就记住了。点一下直接回到分区表，"
-                + "不用重新选包、不用重新扫目录、不用重新解压。",
-                13f, Ui.alpha(Ui.ON_PRIMARY_CONTAINER, 0.72f), false);
-        hint.setLineSpacing(dp(4), 1f);
-        hint.setPadding(0, dp(8), 0, 0);
-        head.addView(hint);
-
-        btnClearHistory = label("清空全部记录", 12.5f, Ui.PRIMARY, true);
-        btnClearHistory.setPadding(0, dp(14), 0, 0);
-        head.addView(btnClearHistory);
-        btnClearHistory.setOnClickListener(new View.OnClickListener() {
+        clearHistoryBtn = As.text(this, "清空", 13.5f, As.BLUE, true);
+        clearHistoryBtn.setPadding(dp(10), dp(8), dp(2), dp(8));
+        clearHistoryBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 confirmClearHistory();
             }
         });
+        As.press(clearHistoryBtn, 0.94f);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.bottomMargin = dp(3);
+        head.addView(clearHistoryBtn, clp);
+        col.addView(head);
 
-        // ② 记录列表
+        lede(col, "解析过的一次就记住了，点一下直接回到分区表。");
+
         historyList = new LinearLayout(this);
         historyList.setOrientation(LinearLayout.VERTICAL);
         col.addView(historyList, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 12));
+                ViewGroup.LayoutParams.WRAP_CONTENT, 4));
 
-        // ③ 尾注：说清楚上限和缓存的关系，免得用户以为记录丢了是 bug
-        TextView foot = label("最多保留 " + HistoryStore.MAX + " 条，再多了自动删最早的。"
-                + "记录只存分区表和选项，不存镜像本身；压缩包删了或缓存清了，"
-                + "下次生成时会重新解压一次。",
-                11.5f, Ui.INK3, false);
+        AsCard emptyCard = new AsCard(this);
+        emptyCard.padding(16, 30, 16, 30);
+        LinearLayout emptyInner = new LinearLayout(this);
+        emptyInner.setOrientation(LinearLayout.VERTICAL);
+        emptyInner.setGravity(Gravity.CENTER_HORIZONTAL);
+        ImageView emptyIc = new ImageView(this);
+        emptyIc.setImageDrawable(As.icon(this, R.drawable.as_history, 0xFFC7C7CC));
+        emptyInner.addView(emptyIc, lpH(dp(30), dp(30), 0));
+        TextView emptyTitle = As.text(this, "还没有解析记录", 15f, As.INK, true);
+        emptyTitle.setGravity(Gravity.CENTER);
+        emptyTitle.setPadding(0, dp(12), 0, 0);
+        emptyInner.addView(emptyTitle);
+        TextView emptySub = As.text(this, "分析一个线刷包，之后点一下就能回到分区表",
+                12.5f, As.INK2, false);
+        emptySub.setGravity(Gravity.CENTER);
+        emptySub.setPadding(0, dp(7), 0, 0);
+        emptyInner.addView(emptySub);
+        emptyCard.addView(emptyInner);
+        historyEmpty = emptyCard;
+
+        TextView foot = As.text(this,
+                "最多保留 " + HistoryStore.MAX + " 条，再多了自动删最早的。长按记录可删除单条。"
+                        + "记录只存分区表和选项，不存镜像本身。",
+                11.5f, As.INK3, false);
         foot.setLineSpacing(dp(3), 1f);
-        foot.setPadding(dp(2), dp(14), dp(2), 0);
+        foot.setPadding(dp(2), dp(16), dp(2), 0);
         col.addView(foot);
 
         renderHistory();
@@ -1396,28 +1741,18 @@ public class MainActivity extends Activity {
         historyList.removeAllViews();
 
         int n = history.size();
-        if (historyCount != null) {
-            historyCount.update(n + " 条", n > 0 ? Ui.PRIMARY : Ui.INK3);
+        if (historyEyebrow != null) {
+            historyEyebrow.setText("保存 " + n + " 条 · 最多 " + HistoryStore.MAX + " 条");
         }
-        if (btnClearHistory != null) {
-            btnClearHistory.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
+        if (clearHistoryBtn != null) {
+            clearHistoryBtn.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
         }
 
         if (n == 0) {
-            GlassCard empty = new GlassCard(this);
-            empty.style(GlassCard.OUTLINED);
-            empty.setRadius(20);
-            TextView a = label("还没有解析记录", 15f, Ui.ON_SURFACE, true);
-            a.setGravity(Gravity.CENTER);
-            TextView b = label("在首页选好线刷包、点「分析包内容」，\n记录会自动出现在这里。",
-                    12.5f, Ui.ON_SURFACE_VAR, false);
-            b.setGravity(Gravity.CENTER);
-            b.setLineSpacing(dp(4), 1f);
-            b.setPadding(0, dp(8), 0, dp(8));
-            empty.addView(a);
-            empty.addView(b);
-            historyList.addView(empty, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+            LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            elp.topMargin = dp(12);
+            historyList.addView(historyEmpty, elp);
             return;
         }
 
@@ -1425,105 +1760,99 @@ public class MainActivity extends Activity {
             HistoryStore.Entry e = history.list().get(i);
             e.alive = historyAlive(e);
             View card = historyCard(e);
-            historyList.addView(card, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, i == 0 ? 0 : 10));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(12);
+            historyList.addView(card, lp);
         }
     }
 
     private View historyCard(final HistoryStore.Entry e) {
-        GlassCard card = new GlassCard(this);
-        card.setRadius(20);
-        card.style(e.id == activeHistoryId ? GlassCard.TONAL : GlassCard.FILLED);
-        boolean onTonal = e.id == activeHistoryId;
-        int titleColor = onTonal ? Ui.ON_PRIMARY_CONTAINER : Ui.ON_SURFACE;
-        int bodyColor = onTonal
-                ? Ui.alpha(Ui.ON_PRIMARY_CONTAINER, 0.72f) : Ui.ON_SURFACE_VAR;
+        boolean live = e.id == activeHistoryId;
+        AsCard card = new AsCard(this);
+        card.padding(15, 15, 16, 15);
+        card.setClickable(true);
+        As.press(card);
 
-        LinearLayout top = new LinearLayout(this);
-        top.setOrientation(LinearLayout.HORIZONTAL);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        card.addView(top);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView name = label(e.name == null || e.name.isEmpty() ? "未命名线刷包" : e.name,
-                16f, titleColor, true);
-        name.setMaxLines(2);
+        FrameLayout iconBox = new FrameLayout(this);
+        iconBox.setBackground(As.fill(this, live ? As.BLUE_SOFT : 0xFFF4F4F6, 12));
+        ImageView ic = new ImageView(this);
+        ic.setImageDrawable(As.icon(this, R.drawable.as_file,
+                live ? As.BLUE : 0xFF8E8E93));
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(20), dp(20));
+        ilp.gravity = Gravity.CENTER;
+        iconBox.addView(ic, ilp);
+        row.addView(iconBox, lpH(dp(40), dp(40), 0));
+
+        LinearLayout main = new LinearLayout(this);
+        main.setOrientation(LinearLayout.VERTICAL);
+        TextView name = As.text(this,
+                e.name == null || e.name.isEmpty() ? "未命名线刷包" : e.name,
+                14.5f, As.INK, true);
+        name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
-        name.setLineSpacing(dp(2), 1f);
-        top.addView(name, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        main.addView(name);
 
-        ImageView more = new ImageView(this);
-        more.setImageResource(R.drawable.ic_more);
-        more.setColorFilter(onTonal ? Ui.ON_PRIMARY_CONTAINER : Ui.INK3);
-        more.setPadding(dp(7), dp(7), dp(7), dp(7));
-        more.setClickable(true);
-        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(dp(38), dp(38));
-        mlp.leftMargin = dp(4);
-        top.addView(more, mlp);
-        more.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmDeleteHistory(e);
-            }
-        });
-
-        TextView meta = label(historyMeta(e), 12.5f, bodyColor, false);
-        meta.setPadding(0, dp(6), dp(6), 0);
-        meta.setLineSpacing(dp(3), 1f);
-        card.addView(meta);
-
-        LinearLayout foot = new LinearLayout(this);
-        foot.setOrientation(LinearLayout.HORIZONTAL);
-        foot.setGravity(Gravity.CENTER_VERTICAL);
-        foot.setPadding(0, dp(10), 0, 0);
-        card.addView(foot);
-
-        TextView time = label(relTime(e.time), 11.5f,
-                onTonal ? Ui.alpha(Ui.ON_PRIMARY_CONTAINER, 0.6f) : Ui.INK3, false);
-        foot.addView(time, new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView meta = As.text(this, historyMeta(e), 11.5f, As.INK3, false);
+        meta.setSingleLine(true);
+        meta.setEllipsize(TextUtils.TruncateAt.END);
+        meta.setPadding(0, dp(4), 0, 0);
+        main.addView(meta);
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        mlp.leftMargin = dp(13);
+        row.addView(main, mlp);
 
         String stText;
-        int stColor;
+        int bg;
+        int fg;
         if (!e.alive) {
             stText = "源已失效";
-            stColor = Ui.ERROR;
-        } else if (onTonal) {
+            bg = 0xFFF0F0F2;
+            fg = As.INK2;
+        } else if (live) {
             stText = "当前";
-            stColor = Ui.TERTIARY;
+            bg = As.BLUE_SOFT;
+            fg = 0xFF0064C8;
         } else {
             stText = "可恢复";
-            stColor = Ui.PRIMARY;
+            bg = 0x1F34C759;
+            fg = 0xFF1F9C43;
         }
-        foot.addView(Pill.make(this, stText, stColor));
+        TextView pill = As.pill(this, stText, bg, fg);
+        row.addView(pill, lpH(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 8));
 
-        card.setClickable(true);
+        ImageView chev = new ImageView(this);
+        chev.setImageDrawable(As.icon(this, R.drawable.as_chevron, As.CHEVRON));
+        row.addView(chev, lpH(dp(15), dp(15), 6));
+
+        card.addView(row);
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 restoreHistory(e);
             }
         });
+        card.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                confirmDeleteHistory(e);
+                return true;
+            }
+        });
         return card;
     }
 
-    /** Plan 深拷贝：历史里存的和界面上用的是两份，勾选不会反向改掉存档。 */
-    private Planner.Plan copyPlan(Planner.Plan p) {
-        if (p == null) return null;
-        try {
-            return PlanCodec.decode(PlanCodec.encode(p));
-        } catch (Exception e) {
-            return null;
-        }
-    }
-
-    private String historyMeta(HistoryStore.Entry e) {        StringBuilder sb = new StringBuilder("tree".equals(e.kind) ? "文件夹" : "压缩包");
+    private String historyMeta(HistoryStore.Entry e) {
+        // 一行只放识别信息：类型 · 体积 · 时间；写入数量恢复后自然能看到
+        StringBuilder sb = new StringBuilder("tree".equals(e.kind) ? "文件夹" : "压缩包");
         if (e.totalBytes > 0) sb.append(" · ").append(fmtSize(e.totalBytes));
-        sb.append(" · 写入 ").append(e.includeCount).append(" / ").append(e.itemCount);
-        if (e.useSelection) sb.append("（自选）");
-        if (e.extractedDir != null && new File(e.extractedDir).isDirectory()) {
-            sb.append(" · 已缓存");
-        }
+        sb.append(" · ").append(relTime(e.time));
         return sb.toString();
     }
 
@@ -1534,7 +1863,7 @@ public class MainActivity extends Activity {
         if (d < 3600_000L) return (d / 60_000L) + " 分钟前";
         if (d < 86400_000L) return (d / 3600_000L) + " 小时前";
         if (d < 7 * 86400_000L) return (d / 86400_000L) + " 天前";
-        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA)
+        return new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.CHINA)
                 .format(new java.util.Date(t));
     }
 
@@ -1554,7 +1883,7 @@ public class MainActivity extends Activity {
             }
         }
         if (e.extractedDir != null && new File(e.extractedDir).isDirectory()) return true;
-        android.content.res.AssetFileDescriptor fd = null;
+        AssetFileDescriptor fd = null;
         try {
             fd = getContentResolver().openAssetFileDescriptor(Uri.parse(e.source), "r");
             return fd != null;
@@ -1574,24 +1903,24 @@ public class MainActivity extends Activity {
     /** 从历史回到分区页：全程只读内存里的 Plan 快照，不碰源文件。 */
     private void restoreHistory(HistoryStore.Entry e) {
         if (busy) {
-            Toast.makeText(this, "正在转换，等这次结束再切换", Toast.LENGTH_SHORT).show();
+            toast("正在转换，等这次结束再切换");
             return;
         }
         if (e == null || e.plan == null) {
-            Toast.makeText(this, "这条记录的数据不完整，请重新解析", Toast.LENGTH_SHORT).show();
+            toast("这条记录的数据不完整，请重新解析");
             return;
         }
         if (!e.alive) {
-            Toast.makeText(this, "源文件已不在了，只能查看分区表；生成前需要重新选包",
-                    Toast.LENGTH_LONG).show();
+            toast("源文件已不在了，只能查看分区表；生成前需要重新选包");
         }
 
         plan = copyPlan(e.plan);
         if (plan == null) {
-            Toast.makeText(this, "这条记录的数据不完整，请重新解析", Toast.LENGTH_SHORT).show();
+            toast("这条记录的数据不完整，请重新解析");
             return;
         }
         activeHistoryId = e.id;
+        pendingPreset = -1;
         if ("tree".equals(e.kind)) {
             treeUri = Uri.parse(e.source);
             archiveUri = null;
@@ -1602,14 +1931,14 @@ public class MainActivity extends Activity {
             extractedDir = e.extractedDir;
         }
         inputName = e.name;
+        inputBytes = -1;
         rootPatchSource = null;
 
-        // 选项和勾选一起回到当时的状态
-        if (swWipe != null) swWipe.setChecked(e.optWipe);
-        if (swRecovery != null) swRecovery.setChecked(e.optRecovery);
-        if (swVerify != null) swVerify.setChecked(e.optVerify);
-        if (swFastboot != null) swFastboot.setChecked(e.optFastboot);
-        if (swFirmware != null) swFirmware.setChecked(e.optFirmware);
+        swWipe.setChecked(e.optWipe, false);
+        swRecovery.setChecked(e.optRecovery, false);
+        swVerify.setChecked(e.optVerify, false);
+        swFastboot.setChecked(e.optFastboot, false);
+        swFirmware.setChecked(e.optFirmware, false);
 
         customSel = e.useSelection;
         chosen.clear();
@@ -1618,57 +1947,59 @@ public class MainActivity extends Activity {
 
         refreshInputText();
         refreshOutputText();
-        if (btnAnalyze != null) btnAnalyze.setText("生成卡刷包");
-        if (bar != null) {
-            bar.setIndeterminate(false);
-            bar.setImmediate(0);
-        }
-        if (tvPct != null) tvPct.setText("已恢复");
-        if (tvTaskText != null) {
-            tvTaskText.setText(plan.includeCount() + " 个分区将写入，预计输出 "
-                    + fmtSize(plan.totalPaddedBytes()));
-        }
-        if (statTotal != null) statTotal.setText(String.valueOf(plan.includeCount()));
-        if (statDone != null) statDone.setText("0");
+        btnAnalyze.setText("生成卡刷包");
+        ring.setIndeterminate(false);
+        ring.setImmediate(0);
+        setPct("0", true);
+        ringLabel.setText("已恢复");
+        taskTitle.setText(plan.includeCount() + " 个分区将写入");
+        taskSub.setText("预计输出 " + fmtSize(plan.totalPaddedBytes()));
+        resetSteps();
         filter = 0;
-        if (seg != null) seg.setIndex(0);
+        filterSeg.setIndex(0, false);
         renderPartList();
         updateSelInfo();
         updateConvertLabel();
         renderHistory();
         showPage(PAGE_PARTS, true);
+        ScrollView sv = pageScrolls[PAGE_PARTS];
+        if (sv != null) sv.scrollTo(0, 0);
     }
 
     private void confirmDeleteHistory(final HistoryStore.Entry e) {
-        Dialog d = GlassDialog.build(this, "删除这条记录？",
-                "只删历史记录，不动手机里的线刷包和已经生成的卡刷包。",
-                "删除", new Runnable() {
-                    @Override
-                    public void run() {
-                        history.remove(e.id);
-                        if (activeHistoryId == e.id) activeHistoryId = 0;
-                        saveHistory();
-                        renderHistory();
-                    }
-                }, "取消", null);
-        GlassDialog.showAnimated(d);
+        Dialog d = AsSheet.sheet(this, "删除「" + (e.name == null ? "未命名" : e.name) + "」？",
+                new String[]{"删除记录"},
+                new AsSheet.Run[]{
+                        new AsSheet.Run() {
+                            @Override
+                            public void run() {
+                                history.remove(e.id);
+                                if (activeHistoryId == e.id) activeHistoryId = 0;
+                                saveHistory();
+                                renderHistory();
+                            }
+                        }
+                }, new boolean[]{true});
+        d.setCanceledOnTouchOutside(true);
     }
 
     private void confirmClearHistory() {
         if (history == null || history.isEmpty()) return;
-        Dialog d = GlassDialog.build(this, "清空全部解析记录？",
-                "共 " + history.size() + " 条。清空后需要重新选包、重新分析才能回到分区表，"
-                        + "线刷包本身不受影响。",
-                "清空", new Runnable() {
-                    @Override
-                    public void run() {
-                        history.clear();
-                        activeHistoryId = 0;
-                        saveHistory();
-                        renderHistory();
-                    }
-                }, "取消", null);
-        GlassDialog.showAnimated(d);
+        Dialog d = AsSheet.sheet(this, "清空全部 " + history.size() + " 条记录？\n"
+                        + "线刷包本身不受影响，但需要重新分析才能回到分区表。",
+                new String[]{"清空全部"},
+                new AsSheet.Run[]{
+                        new AsSheet.Run() {
+                            @Override
+                            public void run() {
+                                history.clear();
+                                activeHistoryId = 0;
+                                saveHistory();
+                                renderHistory();
+                            }
+                        }
+                }, new boolean[]{true});
+        d.setCanceledOnTouchOutside(true);
     }
 
     /** 把当前分析与勾选状态写进历史。分析成功、生成成功后各存一次。 */
@@ -1699,26 +2030,29 @@ public class MainActivity extends Activity {
         e.optFirmware = options().includeFirmware;
         e.useSelection = customSel;
         e.selected.addAll(chosen);
-        e.itemCount = plan.items.size();
+        e.itemCount = partitionCount();
         e.includeCount = plan.includeCount();
         e.totalBytes = plan.totalPaddedBytes();
         e.plan = copyPlan(plan);
         if (e.plan == null) return;
 
         HistoryStore.Entry old = history.find(kind, source);
-        if (old != null) {
-            e.id = old.id;   // 同一来源沿用 id，列表里的「当前」标记不会跳
-        }
+        if (old != null) e.id = old.id;   // 同一来源沿用 id，列表里的「当前」标记不会跳
         history.put(e);
         activeHistoryId = e.id;
         saveHistory();
         renderHistory();
     }
 
-    /**
-     * 历史只有几十 KB，直接同步写：后台线程写会和下一次 put 抢同一份 entries，
-     * 落盘这点耗时远小于一次重解析，不值得为它引入并发。
-     */
+    private Planner.Plan copyPlan(Planner.Plan p) {
+        if (p == null) return null;
+        try {
+            return PlanCodec.decode(PlanCodec.encode(p));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     private void saveHistory() {
         if (history == null || historyFile == null) return;
         try {
@@ -1733,114 +2067,248 @@ public class MainActivity extends Activity {
     private View buildSettings() {
         ScrollView sv = page();
         pageScrolls[PAGE_SETTINGS] = sv;
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        sv.addView(col);
+        LinearLayout col = column(sv);
 
-        GlassCard card = new GlassCard(this);
-        col.addView(card, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 0));
+        eyebrow(col, "ROM2CardFlash", 0);
+        titleText(col, "设置");
 
-        TextView t = label("刷写默认值", 16f, Ui.ON_SURFACE, true);
-        t.setPadding(0, 0, 0, dp(4));
-        card.addView(t);
+        sectionLabel(col, "刷写默认值");
+        AsCard normal = new AsCard(this);
+        col.addView(normal);
 
-        swWipe = new SwitchRow(this, "清除 Data", "默认保留；只有写入包内 userdata.img 才需要打开", false);
-        swRecovery = new SwitchRow(this, "包含 recovery", "默认不刷，避免覆盖当前 TWRP / SHRP", false);
-        swVerify = new SwitchRow(this, "刷入后校验 MD5", "更安全，约多花 30% 时间", false);
-        swFastboot = new SwitchRow(this, "生成 fastboot 线刷脚本", "不回锁 BL，附带 pc_fastboot/", true);
-        card.addView(swWipe);
-        divider(card);
-        card.addView(swRecovery);
-        divider(card);
-        card.addView(swVerify);
-        divider(card);
-        card.addView(swFastboot);
+        swWipe = new AsSwitch(this);
+        addSwitchRow(normal, true, "清除 Data",
+                "默认保留；只有写入包内 userdata.img 才需要打开", swWipe);
 
-        GlassCard danger = new GlassCard(this);
-        danger.style(GlassCard.ERROR);
-        col.addView(danger, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 12));
+        swRecovery = new AsSwitch(this);
+        addSwitchRow(normal, false, "包含 recovery",
+                "默认不刷，避免覆盖当前 TWRP / SHRP", swRecovery);
 
-        TextView dt = label("危险选项", 13f, Ui.ON_ERROR_CONTAINER, true);
-        dt.setPadding(0, 0, 0, dp(4));
-        danger.addView(dt);
+        swVerify = new AsSwitch(this);
+        addSwitchRow(normal, false, "写入后校验 MD5",
+                "更安全，约多花 30% 时间", swVerify);
 
-        swFirmware = new SwitchRow(this, "包含固件分区",
-                "bootloader / xbl / modem 等，刷错会变砖", false);
-        swFirmware.setDanger(true);
-        danger.addView(swFirmware);
-        swFirmware.setOnChecked(new SwitchRow.OnCheckedChange() {
+        swFastboot = new AsSwitch(this);
+        swFastboot.setChecked(true, false);
+        addSwitchRow(normal, false, "附带电脑端 fastboot 脚本",
+                "在 zip 内生成 pc_fastboot/，可回刷同一套镜像", swFastboot);
+
+        sectionLabel(col, "存储");
+        AsCard storage = new AsCard(this);
+        col.addView(storage);
+
+        LinearLayout cacheRow = actionRow(storage, true, "解压缓存",
+                "大包解压后可复用，不用重复展开");
+        cacheValue = As.text(this, "计算中…", 13.5f, As.INK3, false);
+        cacheRow.addView(cacheValue, lpH(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 8));
+        ImageView cacheChev = new ImageView(this);
+        cacheChev.setImageDrawable(As.icon(this, R.drawable.as_chevron, As.CHEVRON));
+        cacheRow.addView(cacheChev, lpH(dp(15), dp(15), 6));
+        cacheRow.setOnClickListener(new View.OnClickListener() {
             @Override
-            public void onChanged(boolean checked) {
+            public void onClick(View v) {
+                confirmCleanCache();
+            }
+        });
+        As.press(cacheRow, 0.995f);
+
+        LinearLayout outputRow = actionRow(storage, false, "输出位置",
+                "默认系统「下载」目录，可另选");
+        outputValue = As.text(this, "系统「下载」目录", 13.5f, As.INK3, false);
+        outputRow.addView(outputValue, lpH(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 8));
+        ImageView outChev = new ImageView(this);
+        outChev.setImageDrawable(As.icon(this, R.drawable.as_chevron, As.CHEVRON));
+        outputRow.addView(outChev, lpH(dp(15), dp(15), 6));
+        outputRow.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!busy) pickOutput();
+            }
+        });
+        As.press(outputRow, 0.995f);
+
+        sectionLabel(col, "危险选项");
+        AsCard danger = new AsCard(this);
+        col.addView(danger);
+        swFirmware = new AsSwitch(this);
+        LinearLayout fwRow = addSwitchRow(danger, true, "允许写入固件分区",
+                "bootloader / xbl / modem 刷错会直接变砖", swFirmware);
+        TextView fwName = (TextView) ((LinearLayout) fwRow.getChildAt(0)).getChildAt(0);
+        fwName.setTextColor(As.RED);
+        swFirmware.setOnChecked(new AsSwitch.OnChecked() {
+            @Override
+            public void onChecked(boolean checked) {
                 if (!checked) return;
-                Dialog d = GlassDialog.build(MainActivity.this, "确定要包含固件分区？",
+                Dialog d = AsSheet.alert(MainActivity.this, "确定要包含固件分区？",
                         "bootloader、xbl、modem 这些分区刷错会直接变砖，且卡刷写固件本身风险很高。\n\n"
                                 + "只有在你明确知道自己在做什么、并且已经有线刷救砖方案时才打开。",
-                        "仍然打开", new Runnable() {
-                            @Override
-                            public void run() {
-                                swFirmware.setChecked(true);
-                            }
-                        },
-                        "取消", new Runnable() {
-                            @Override
-                            public void run() {
-                                swFirmware.setChecked(false);
-                            }
-                        });
-                GlassDialog.showAnimated(d);
+                        new String[]{"仍然打开", "取消"},
+                        new AsSheet.Run[]{
+                                new AsSheet.Run() {
+                                    @Override
+                                    public void run() {
+                                        swFirmware.setChecked(true);
+                                    }
+                                },
+                                new AsSheet.Run() {
+                                    @Override
+                                    public void run() {
+                                        swFirmware.setChecked(false);
+                                    }
+                                }
+                        }, new boolean[]{true, false});
+                d.setCanceledOnTouchOutside(false);
             }
         });
 
-        GlassCard about = new GlassCard(this);
-        about.style(GlassCard.OUTLINED);
-        col.addView(about, lp(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 12));
+        sectionLabel(col, "关于");
+        AsCard about = new AsCard(this);
+        col.addView(about);
 
-        about.addView(label("关于", 16f, Ui.ON_SURFACE, true));
+        LinearLayout verRow = actionRow(about, true, "版本", null);
+        TextView ver = As.text(this, versionText(), 13.5f, As.INK3, false);
+        verRow.addView(ver);
 
-        TextView ver = label(appVersion(), 12f, Ui.ON_SURFACE_VAR, false);
-        ver.setPadding(0, dp(6), 0, dp(14));
-        about.addView(ver);
-
-        GlassButton help = GlassButton.tonal(this, "使用说明 / 常见问题");
-        help.setCorner(24);
-        about.addView(help, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
-        help.setOnClickListener(new View.OnClickListener() {
+        LinearLayout helpRow = actionRow(about, false, "使用说明", null);
+        ImageView helpChev = new ImageView(this);
+        helpChev.setImageDrawable(As.icon(this, R.drawable.as_chevron, As.CHEVRON));
+        helpRow.addView(helpChev, new LinearLayout.LayoutParams(dp(15), dp(15)));
+        helpRow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showHelp();
             }
         });
+        As.press(helpRow, 0.995f);
 
-        GlassButton clean = GlassButton.text(this, "清理解压缓存");
-        about.addView(clean, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(44), 4));
-        clean.setOnClickListener(new View.OnClickListener() {
+        LinearLayout gitRow = actionRow(about, false, "开源地址", null);
+        TextView git = As.text(this, "GitHub", 13.5f, As.INK3, false);
+        gitRow.addView(git, lpH(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 8));
+        ImageView gitChev = new ImageView(this);
+        gitChev.setImageDrawable(As.icon(this, R.drawable.as_chevron, As.CHEVRON));
+        gitRow.addView(gitChev, lpH(dp(15), dp(15), 6));
+        gitRow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                ArchiveExtractor.clean(MainActivity.this);
-                extractedDir = null;
-                Toast.makeText(MainActivity.this, "缓存已清理", Toast.LENGTH_SHORT).show();
+                openGitHub();
             }
         });
+        As.press(gitRow, 0.995f);
 
-        TextView foot = label("输出位置请选内部存储。FAT32 的 SD 卡单文件不能超过 4GB，8GB 的包会写失败。",
-                11.5f, Ui.ON_SURFACE_VAR, false);
-        foot.setLineSpacing(dp(4), 1f);
-        foot.setPadding(dp(4), dp(16), dp(4), 0);
+        TextView foot = As.text(this,
+                "转换内核沿用 v1.6 · 不联网 · 不上传任何镜像",
+                11.5f, As.INK3, false);
+        foot.setGravity(Gravity.CENTER);
+        foot.setPadding(0, dp(20), 0, dp(8));
         col.addView(foot);
 
+        refreshCacheSize();
         return sv;
     }
 
-    private void divider(LinearLayout parent) {
-        View line = new View(this);
-        line.setBackgroundColor(Ui.LINE);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 0.7f)));
-        parent.addView(line, lp);
+    private LinearLayout addSwitchRow(AsCard card, boolean first, String name, String sub,
+                                      AsSwitch sw) {
+        LinearLayout row = actionRow(card, first, name, sub);
+        row.addView(sw, lpH(dp(51), dp(31), 10));
+        row.setClickable(true);
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                // 整行可点，和 iOS 设置页一致
+                View s = ((LinearLayout) v).getChildAt(((LinearLayout) v).getChildCount() - 1);
+                if (s instanceof AsSwitch) ((AsSwitch) s).performClick();
+            }
+        });
+        return row;
+    }
+
+    private LinearLayout actionRow(AsCard card, boolean first, String name, String sub) {
+        if (!first) card.addView(hline(16));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(54));
+        row.setPadding(dp(16), dp(11), dp(16), dp(11));
+
+        LinearLayout main = new LinearLayout(this);
+        main.setOrientation(LinearLayout.VERTICAL);
+        TextView n = As.text(this, name, 15f, As.INK, false);
+        main.addView(n);
+        if (!TextUtils.isEmpty(sub)) {
+            TextView s = As.text(this, sub, 11.5f, As.INK3, false);
+            s.setLineSpacing(dp(2), 1f);
+            s.setPadding(0, dp(3), 0, 0);
+            main.addView(s);
+        }
+        row.addView(main, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(row);
+        return row;
+    }
+
+    private void refreshCacheSize() {
+        if (cacheValue == null) return;
+        final File dir = ArchiveExtractor.cacheDir(this);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final long size = dirSize(dir, 0);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!alive() || cacheValue == null) return;
+                        cacheValue.setText(size > 0 ? fmtSize(size) : "空");
+                    }
+                });
+            }
+        }, "rom2card-cache").start();
+    }
+
+    private long dirSize(File f, int depth) {
+        if (f == null || depth > 6) return 0;
+        if (f.isFile()) return f.length();
+        File[] kids = f.listFiles();
+        if (kids == null) return 0;
+        long sum = 0;
+        for (File k : kids) sum += dirSize(k, depth + 1);
+        return sum;
+    }
+
+    private void confirmCleanCache() {
+        Dialog d = AsSheet.sheet(this, "清理解压缓存？下次生成会重新解压一次，线刷包与卡刷包都不受影响。",
+                new String[]{"清理缓存"},
+                new AsSheet.Run[]{
+                        new AsSheet.Run() {
+                            @Override
+                            public void run() {
+                                ArchiveExtractor.clean(MainActivity.this);
+                                extractedDir = null;
+                                toast("缓存已清理");
+                                refreshCacheSize();
+                            }
+                        }
+                }, new boolean[]{true});
+        d.setCanceledOnTouchOutside(true);
+    }
+
+    private String versionText() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pi.versionName + " (" + pi.versionCode + ")";
+        } catch (Exception e) {
+            return "—";
+        }
+    }
+
+    private void openGitHub() {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_URL)));
+        } catch (Exception e) {
+            copy(GITHUB_URL);
+        }
     }
 
     // ---------------------------------------------------------------- 业务
@@ -1849,11 +2317,14 @@ public class MainActivity extends Activity {
     private void resetSel() {
         customSel = false;
         chosen.clear();
+        pendingPreset = -1;
         activeHistoryId = 0;
         if (btnAnalyze != null) btnAnalyze.setText("分析包内容");
+        syncScopeSeg(false);
     }
 
-    private Options options() {        Options o = new Options();
+    private Options options() {
+        Options o = new Options();
         o.wipeData = swWipe != null && swWipe.isChecked();
         o.includeRecovery = swRecovery != null && swRecovery.isChecked();
         o.verifyAfterFlash = swVerify != null && swVerify.isChecked();
@@ -1878,6 +2349,8 @@ public class MainActivity extends Activity {
         treeUri = null;
         extractedDir = null;
         plan = null;
+        inputBytes = -1;
+        resetAutoOutput();
         resetSel();
         try {
             getContentResolver().takePersistableUriPermission(u,
@@ -1886,6 +2359,22 @@ public class MainActivity extends Activity {
             // 临时授权也能读
         }
         inputName = displayName(u);
+        captureInputSize(u);
+    }
+
+    /** 文件名只去掉真正不能用的字符：中文包名保留，别全变成下划线。 */
+    private String sanitizeName(String n) {
+        if (n == null) return "rom";
+        String t = n.replaceAll("[\\\\/:*?\"<>|\\s]", "_");
+        t = t.replaceAll("_+", "_").replaceAll("^_|_$", "");
+        return t.isEmpty() ? "rom" : t;
+    }
+
+    /** 换了输入包：自动建在「下载」里的输出项要按新包名重来，免得把上一份悄悄覆盖。 */
+    private void resetAutoOutput() {
+        if (outputPicked) return;
+        outputUri = null;
+        outputName = null;
     }
 
     /** 没选输出位置时自动落到系统「下载」目录，省一步 SAF。 */
@@ -1896,7 +2385,7 @@ public class MainActivity extends Activity {
             String n = inputName;
             int dot = n.lastIndexOf('.');
             if (dot > 0) n = n.substring(0, dot);
-            n = n.replaceAll("[^A-Za-z0-9._-]", "_");
+            n = sanitizeName(n);
             if (n.length() > 0) base = n;
         }
         String name = base + "_cardflash.zip";
@@ -1910,6 +2399,7 @@ public class MainActivity extends Activity {
                 if (u != null) {
                     outputUri = u;
                     outputName = name;
+                    outputPicked = false;
                     refreshOutputText();
                     return u;
                 }
@@ -1918,6 +2408,7 @@ public class MainActivity extends Activity {
             if (dir != null) {
                 outputUri = Uri.fromFile(new File(dir, name));
                 outputName = name;
+                outputPicked = false;
                 refreshOutputText();
                 return outputUri;
             }
@@ -1954,7 +2445,7 @@ public class MainActivity extends Activity {
             String n = inputName;
             int dot = n.lastIndexOf('.');
             if (dot > 0) n = n.substring(0, dot);
-            n = n.replaceAll("[^A-Za-z0-9._-]", "_");
+            n = sanitizeName(n);
             if (n.length() > 0) base = n;
         }
         i.putExtra(Intent.EXTRA_TITLE, base + "_cardflash.zip");
@@ -1972,6 +2463,8 @@ public class MainActivity extends Activity {
             archiveUri = null;
             extractedDir = null;
             plan = null;
+            inputBytes = -1;
+            resetAutoOutput();
             resetSel();
             try {
                 cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -1981,13 +2474,15 @@ public class MainActivity extends Activity {
             }
             inputName = displayName(uri);
             refreshInputText();
-            btnAnalyze.setText("分析包内容");
-            Toast.makeText(this, "已选择文件夹，点「分析包内容」", Toast.LENGTH_SHORT).show();
+            if (btnAnalyze != null) btnAnalyze.setText("分析包内容");
+            toast("已选择文件夹，点「分析包内容」");
         } else if (requestCode == REQ_ARCHIVE) {
             archiveUri = uri;
             treeUri = null;
             extractedDir = null;
             plan = null;
+            inputBytes = -1;
+            resetAutoOutput();
             resetSel();
             try {
                 cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -1995,12 +2490,14 @@ public class MainActivity extends Activity {
                 // ignore
             }
             inputName = displayName(uri);
+            captureInputSize(uri);
             refreshInputText();
-            btnAnalyze.setText("分析包内容");
-            Toast.makeText(this, "已选择压缩包，点「分析包内容」", Toast.LENGTH_SHORT).show();
+            if (btnAnalyze != null) btnAnalyze.setText("分析包内容");
+            toast("已选择压缩包，点「分析包内容」");
         } else if (requestCode == REQ_OUT) {
             outputUri = uri;
             outputName = displayName(uri);
+            outputPicked = true;
             try {
                 cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
@@ -2008,6 +2505,7 @@ public class MainActivity extends Activity {
                 // ignore
             }
             refreshOutputText();
+            toast("保存位置已更新");
         }
     }
 
@@ -2030,45 +2528,112 @@ public class MainActivity extends Activity {
         return uri.getLastPathSegment();
     }
 
-    private void refreshInputText() {
-        if (tvInput == null) return;
-        String kind;
-        if (treeUri != null) {
-            kind = "文件夹";
-        } else if (archiveUri != null) {
-            kind = "压缩包";
-        } else {
-            HistoryStore.Entry last = history == null ? null : history.latest();
-            if (last != null && last.name != null && !last.name.isEmpty()) {
-                String nm = last.name.length() > 22
-                        ? last.name.substring(0, 21) + "…" : last.name;
-                tvInput.setText("尚未选择线刷包\n上次解析过「" + nm + "」，到「历史」可以直接继续");
-            } else {
-                tvInput.setText("尚未选择线刷包");
+    private void captureInputSize(final Uri u) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                long len = -1;
+                AssetFileDescriptor fd = null;
+                try {
+                    if ("file".equals(u.getScheme()) && u.getPath() != null) {
+                        File f = new File(u.getPath());
+                        if (f.isFile()) len = f.length();
+                    }
+                    if (len <= 0) {
+                        fd = getContentResolver().openAssetFileDescriptor(u, "r");
+                        if (fd != null) len = fd.getLength();
+                    }
+                } catch (Exception ignore) {
+                    // 未知大小
+                } finally {
+                    if (fd != null) {
+                        try {
+                            fd.close();
+                        } catch (Exception ignore) {
+                            // ignore
+                        }
+                    }
+                }
+                final long size = len;
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!alive()) return;
+                        inputBytes = size;
+                        refreshInputText();
+                    }
+                });
             }
+        }, "rom2card-size").start();
+    }
+
+    private void refreshInputText() {
+        if (pickerTitle == null) return;
+        boolean has = treeUri != null || archiveUri != null;
+        if (!has) {
+            pickerTitle.setText("选择线刷包");
+            pickerSub.setText("压缩包，或包含 images 的文件夹");
+            packageCard.setVisibility(View.GONE);
+            homeFoot.setText("不写入 Recovery · 不自动重启 · 包内固件默认跳过");
             return;
         }
-        String name = inputName == null ? "" : inputName;
-        tvInput.setText("已选" + kind + "\n" + name);
+        pickerTitle.setText(TextUtils.isEmpty(inputName) ? "已选择线刷包" : inputName);
+        pickerSub.setText("点按更换线刷包");
+        packageCard.setVisibility(View.VISIBLE);
+
+        setPill(pkgKind, treeUri != null ? "文件夹" : "压缩包", As.BLUE_SOFT, 0xFF0064C8);
+        if (plan != null) {
+            setPill(pkgState, "已分析", 0x1F34C759, 0xFF1F9C43);
+        } else {
+            setPill(pkgState, "待分析", 0xFFF0F0F2, As.INK2);
+        }
+
+        pkgSize.setText(inputBytes > 0 ? fmtSize(inputBytes) : "");
+
+        pkgName.setText(TextUtils.isEmpty(inputName) ? "线刷包" : inputName);
+        if (plan != null && plan.scriptPath != null) {
+            pkgPath.setText(plan.scriptPath);
+        } else if (treeUri != null) {
+            pkgPath.setText("文件夹 · 直接读取，不复制");
+        } else {
+            pkgPath.setText(inputName == null ? "" : "压缩包 · 直读，必要时解压到缓存");
+        }
+        statParts.setText(plan == null ? "—" : String.valueOf(partitionCount()));
+        statOut.setText(plan == null ? "—" : fmtSize(plan.totalPaddedBytes()));
+        statScript.setText(plan == null ? "—" : scriptShort(plan));
+        homeFoot.setText(plan == null
+                ? "不写入 Recovery · 不自动重启 · 包内固件默认跳过"
+                : "预计输出 " + fmtSize(plan.totalPaddedBytes()) + " · 存放于" + outputDesc());
+    }
+
+    private String outputDesc() {
+        if (outputUri == null) return "系统「下载」目录";
+        if (outputName != null) return "「" + outputName + "」";
+        return "已选位置";
     }
 
     private void refreshOutputText() {
-        if (tvOutput == null) return;
-        if (outputUri == null) {
-            tvOutput.setText("尚未选择保存位置（建议 /sdcard/Download）");
-            return;
+        if (outputValue != null) {
+            outputValue.setText(outputUri == null || !outputPicked ? "系统「下载」目录"
+                    : (outputName != null ? outputName : "已选位置"));
         }
-        tvOutput.setText("保存为 " + (outputName != null ? outputName : outputUri.getLastPathSegment()));
+        updatePartsFoot();
+        if (nameReady()) refreshInputText();
+    }
+
+    private boolean nameReady() {
+        return pickerTitle != null;
     }
 
     private void setBusy(boolean b) {
         busy = b;
-        if (btnDir != null) btnDir.setEnabled(!b);
-        if (btnZip != null) btnZip.setEnabled(!b);
-        if (btnOut != null) btnOut.setEnabled(!b);
+        if (pickerCard != null) pickerCard.setEnabled(!b);
         if (btnAnalyze != null) btnAnalyze.setEnabled(!b);
-        if (btnConvert != null) btnConvert.setEnabled(!b);
-        if (busy) {
+        if (btnConvert != null) btnConvert.setEnabled(!b && plan != null);
+        if (scopeSeg != null) scopeSeg.setEnabled(!b);
+        if (filterSeg != null) filterSeg.setEnabled(!b);
+        if (selectAllLink != null) selectAllLink.setEnabled(!b);
+        if (b) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
     }
@@ -2076,24 +2641,22 @@ public class MainActivity extends Activity {
     private void onProgress(int pct, String text) {
         if (text != null) {
             appendLog(text);
-            // "转换中… 78%" 这类纯进度行不复述，大数字已经在显示百分比，
-            // 这里保留"正在写入 super"这种有信息量的动作描述
+            // "转换中… 78%" 这类纯进度行不复述，大数字已经在显示百分比
             boolean pctOnly = text.startsWith("转换中")
                     || text.matches(".*\\s\\d+%$");
-            if (!pctOnly) tvTaskText.setText(text);
+            if (!pctOnly) taskTitle.setText(text);
         }
         if (pct >= 0) {
-            // 有一确定进度后就不再退回“处理中”，否则日志一刷就把百分比顶掉
             lastPct = pct;
-            bar.setIndeterminate(false);
-            bar.setProgress(pct);
-            tvPct.setText(pct + "%");
-            if (plan != null && plan.includeCount() > 0) {
-                statDone.setText(String.valueOf(Math.round(pct / 100f * plan.includeCount())));
-            }
+            ring.setIndeterminate(false);
+            ring.setProgress(pct);
+            setPct(String.valueOf(pct), true);
+            ringLabel.setText(pct >= 100 ? "完成" : "进行中");
+            updateStepsForProgress(pct);
         } else if (lastPct < 0) {
-            bar.setIndeterminate(true);
-            tvPct.setText("处理中");
+            ring.setIndeterminate(true);
+            setPct("0", true);
+            if ("准备中".equals(ringLabel.getText().toString())) ringLabel.setText("分析中");
         }
     }
 
@@ -2101,7 +2664,7 @@ public class MainActivity extends Activity {
         if (tvLog == null || line == null) return;
         if (!logs.isEmpty() && logs.get(logs.size() - 1).equals(line)) return;
         logs.add(line);
-        while (logs.size() > 9) logs.remove(0);
+        while (logs.size() > 4) logs.remove(0);
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < logs.size(); i++) {
             if (i > 0) sb.append('\n');
@@ -2112,7 +2675,7 @@ public class MainActivity extends Activity {
 
     private void analyze() {
         if (treeUri == null && archiveUri == null) {
-            Toast.makeText(this, "请先选择线刷包文件夹或压缩包", Toast.LENGTH_SHORT).show();
+            toast("请先选择线刷包文件夹或压缩包");
             return;
         }
         final Options opt = options();
@@ -2120,12 +2683,16 @@ public class MainActivity extends Activity {
         setBusy(true);
         logs.clear();
         showPage(PAGE_TASK, true);
-        tvPct.setText("分析中");
-        tvTaskText.setText("读取文件列表…");
+        ring.setIndeterminate(true);
+        setPct("0", true);
+        ringLabel.setText("分析中");
+        taskPrimary.setText("查看分区");
+        taskSecondary.setText("后台运行");
+        taskTitle.setText("读取文件列表…");
+        taskSub.setText("正在扫描包结构");
         tvLog.setText("读取文件列表…");
-        bar.setIndeterminate(true);
-        statTotal.setText("0");
-        statDone.setText("0");
+        resetSteps();
+        setStep(0, AsStepDot.NOW, "进行中");
         convertStart = System.currentTimeMillis();
         ticker.removeCallbacks(tick);
         ticker.post(tick);
@@ -2165,6 +2732,7 @@ public class MainActivity extends Activity {
                                 }
                                 final long total = size;
                                 uiProgress(-1, "正在解压压缩包…（大包需要几分钟）");
+                                setStepOnUi(1, AsStepDot.NOW, "解压中");
                                 File dir = ArchiveExtractor.extract(MainActivity.this, archiveUri,
                                         inputName, new ArchiveExtractor.Progress() {
                                             long last = 0;
@@ -2174,10 +2742,10 @@ public class MainActivity extends Activity {
                                                 long now = System.currentTimeMillis();
                                                 if (now - last > 400) {
                                                     last = now;
-                                                    long all = sum > 0 ? sum : total;
-                                                    String p = all > 0
-                                                            ? (bytes * 100 / all) + "%（"
-                                                            + fmtSize(bytes) + " / " + fmtSize(all) + "）"
+                                                    boolean percent = sum > 0 && bytes <= sum + (sum / 50);
+                                                    String p = percent
+                                                            ? (bytes * 100 / sum) + "%（"
+                                                            + fmtSize(bytes) + " / " + fmtSize(sum) + "）"
                                                             : fmtSize(bytes);
                                                     uiProgress(-1, "解压中 " + p
                                                             + (current == null || current.isEmpty()
@@ -2217,30 +2785,33 @@ public class MainActivity extends Activity {
                             plan = p;
                             setBusy(false);
                             btnAnalyze.setText("生成卡刷包");
-                            // 勾选状态跟着新结果走：之前选过的分区如果还在，继续选着
-                            chosen.clear();
-                            for (Planner.Item it : p.items) {
-                                if (it.include) chosen.add(Planner.partBase(it.partition));
-                            }
+                            applyPendingPreset();
                             recordHistory();
-                            bar.setIndeterminate(false);
-                            bar.setImmediate(0);
-                            tvPct.setText("已分析");
-                            tvTaskText.setText(p.includeCount() + " 个分区将写入，预计输出 "
+                            ring.setIndeterminate(false);
+                            ring.setImmediate(0);
+                            setPct("0", true);
+                            ringLabel.setText("已分析");
+                            taskTitle.setText("已分析，可以开始生成");
+                            taskSub.setText(p.includeCount() + " 个分区 · 预计输出 "
                                     + fmtSize(p.totalPaddedBytes()));
-                            statTotal.setText(String.valueOf(p.includeCount()));
-                            statDone.setText("0");
                             ticker.removeCallbacks(tick);
+                            resetSteps();
+                            setStep(0, AsStepDot.DONE, "完成");
+                            setStep(1, AsStepDot.DONE, "完成");
+                            setStep(2, AsStepDot.TODO, "生成时写入");
+                            setStep(3, AsStepDot.TODO, "生成时校验");
                             renderPartList();
                             updateConvertLabel();
+                            refreshInputText();
+                            refreshOutputText();
                             showPage(PAGE_PARTS, true);
                             if (!p.criticalProblems.isEmpty()) {
                                 StringBuilder sb = new StringBuilder();
                                 for (String c : p.criticalProblems) sb.append("· ").append(c).append('\n');
-                                Dialog d = GlassDialog.build(MainActivity.this,
+                                Dialog d = AsSheet.alert(MainActivity.this,
                                         "包内容有问题", sb.toString().trim(),
-                                        "知道了", null, null, null);
-                                GlassDialog.showAnimated(d);
+                                        new String[]{"知道了"}, null, null);
+                                d.setCanceledOnTouchOutside(false);
                             }
                         }
                     });
@@ -2257,16 +2828,28 @@ public class MainActivity extends Activity {
                         public void run() {
                             if (!alive()) return;
                             setBusy(false);
-                            bar.setIndeterminate(false);
+                            ring.setIndeterminate(false);
+                            ring.setImmediate(0);
                             ticker.removeCallbacks(tick);
-                            tvPct.setText("分析失败");
-                            tvTaskText.setText(String.valueOf(t.getMessage()));
+                            setPct("0", true);
+                            ringLabel.setText("分析失败");
+                            taskTitle.setText("分析失败");
+                            taskSub.setText(String.valueOf(t.getMessage()));
                             showError("分析失败：\n" + t.getMessage());
                         }
                     });
                 }
             }
         }, "rom2card-analyze").start();
+    }
+
+    private void setStepOnUi(final int i, final int state, final String val) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (alive()) setStep(i, state, val);
+            }
+        });
     }
 
     private void uiProgress(final int pct, final String text) {
@@ -2278,35 +2861,127 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void applyPendingPreset() {
+        int p = pendingPreset;
+        pendingPreset = -1;
+        customSel = false;
+        chosen.clear();
+        if (p == 1) {
+            fillPreset(BOOT_PART_LIST);
+            customSel = !chosen.isEmpty();
+        } else if (p == 3) {
+            fillPreset(SYSTEM_PART_LIST);
+            customSel = !chosen.isEmpty();
+        } else if (p == 2) {
+            for (Planner.Item it : plan.items) {
+                if (selectable(it)) chosen.add(Planner.partBase(it.partition));
+            }
+            customSel = !chosen.isEmpty();
+        }
+        if (!customSel) {
+            for (Planner.Item it : plan.items) {
+                if (it.include) chosen.add(Planner.partBase(it.partition));
+            }
+        }
+        Planner.replan(plan, options());
+    }
+
+    private void fillPreset(String[] names) {
+        Set<String> want = new LinkedHashSet<>(java.util.Arrays.asList(names));
+        for (Planner.Item it : plan.items) {
+            if (!selectable(it)) continue;
+            if (want.contains(Planner.partBase(it.partition))) {
+                chosen.add(Planner.partBase(it.partition));
+            }
+        }
+    }
+
     private void startConvert() {
         if (plan == null) {
-            Toast.makeText(this, "请先点「分析包内容」", Toast.LENGTH_SHORT).show();
+            toast("请先点「分析包内容」");
+            return;
+        }
+        if (!sourceAvailable()) {
+            // 历史恢复出来的会话可能早就不在原路径了：直接清干净回首页，别留半截状态
+            toast("源文件已不在了，请重新选择线刷包");
+            plan = null;
+            archiveUri = null;
+            treeUri = null;
+            extractedDir = null;
+            inputName = null;
+            inputBytes = -1;
+            rootPatchSource = null;
+            resetAutoOutput();
+            resetSel();
+            refreshInputText();
+            refreshOutputText();
+            renderPartList();
+            updateConvertLabel();
+            renderHistory();
+            showPage(PAGE_HOME, true);
             return;
         }
         if (ensureOutput() == null) {
-            Toast.makeText(this, "无法创建输出文件，请手动选择保存位置", Toast.LENGTH_SHORT).show();
+            toast("无法创建输出文件，请手动选择保存位置");
             return;
         }
         if (plan.includeCount() == 0) {
-            Toast.makeText(this, customSel ? "一个分区都没勾选" : "没有可写入的分区",
-                    Toast.LENGTH_SHORT).show();
+            toast(customSel ? "一个分区都没勾选" : "没有可写入的分区");
             return;
         }
         if (!plan.criticalProblems.isEmpty()) {
             StringBuilder sb = new StringBuilder();
             for (String c : plan.criticalProblems) sb.append("· ").append(c).append('\n');
             sb.append("\n这样的包刷进去系统不会更新，可能开不了机。确定要继续生成吗？");
-            Dialog d = GlassDialog.build(this, "关键分区缺失", sb.toString().trim(),
-                    "仍然继续", new Runnable() {
-                        @Override
-                        public void run() {
-                            doStartConvert();
-                        }
-                    }, "取消", null);
-            GlassDialog.showAnimated(d);
+            Dialog d = AsSheet.alert(this, "关键分区缺失", sb.toString().trim(),
+                    new String[]{"仍然继续", "取消"},
+                    new AsSheet.Run[]{
+                            new AsSheet.Run() {
+                                @Override
+                                public void run() {
+                                    doStartConvert();
+                                }
+                            }
+                    }, new boolean[]{true, false});
+            d.setCanceledOnTouchOutside(false);
             return;
         }
         doStartConvert();
+    }
+
+    /** 生成前先确认源还能读，别让恢复出来的历史对着失效路径白跑一次。 */
+    private boolean sourceAvailable() {
+        if (extractedDir != null && new File(extractedDir).isDirectory()) return true;
+        if (archiveUri != null) {
+            AssetFileDescriptor fd = null;
+            try {
+                fd = getContentResolver().openAssetFileDescriptor(archiveUri, "r");
+                return fd != null;
+            } catch (Throwable t) {
+                return false;
+            } finally {
+                if (fd != null) {
+                    try {
+                        fd.close();
+                    } catch (Exception ignore) {
+                        // ignore
+                    }
+                }
+            }
+        }
+        if (treeUri != null) {
+            Cursor c = null;
+            try {
+                c = getContentResolver().query(treeUri,
+                        new String[]{"document_id"}, null, null, null);
+                return c != null && c.moveToFirst();
+            } catch (Throwable t) {
+                return false;
+            } finally {
+                if (c != null) c.close();
+            }
+        }
+        return false;
     }
 
     private void doStartConvert() {
@@ -2314,12 +2989,20 @@ public class MainActivity extends Activity {
         setBusy(true);
         logs.clear();
         showPage(PAGE_TASK, true);
-        bar.setIndeterminate(true);
-        tvPct.setText("0%");
-        tvTaskText.setText("准备中…");
+        ring.setIndeterminate(false);
+        ring.setImmediate(0);
+        setPct("0", true);
+        ringLabel.setText("准备中");
+        taskPrimary.setText("查看分区");
+        taskSecondary.setText("后台运行");
+        taskTitle.setText("准备中…");
+        taskSub.setText((plan == null ? 0 : plan.includeCount()) + " 个分区 · 已用 0 秒");
         tvLog.setText("准备中…");
-        statTotal.setText(String.valueOf(plan == null ? 0 : plan.includeCount()));
-        statDone.setText("0");
+        resetSteps();
+        setStep(0, AsStepDot.DONE, "完成");
+        setStep(1, AsStepDot.DONE, "完成");
+        setStep(2, AsStepDot.NOW, "进行中");
+        setStep(3, AsStepDot.TODO, "待开始");
         convertStart = System.currentTimeMillis();
         ticker.removeCallbacks(tick);
         ticker.post(tick);
@@ -2365,17 +3048,26 @@ public class MainActivity extends Activity {
     private void showResult(boolean ok, String message) {
         if (message == null || !alive()) return;
         ticker.removeCallbacks(tick);
-        bar.setIndeterminate(false);
+        ring.setIndeterminate(false);
         if (ok) {
-            bar.setProgress(100);
-            tvPct.setText("完成");
-            statDone.setText(String.valueOf(plan == null ? 0 : plan.includeCount()));
+            ring.setProgress(100);
+            setPct("100", true);
+            ringLabel.setText("完成");
+            taskPrimary.setText("完成");
+            taskSecondary.setText("分享");
+            for (int i = 0; i < 4; i++) setStep(i, AsStepDot.DONE, i == 3 ? "已完成" : "完成");
             // 生成成功后刷新历史里的勾选与时间，下次恢复就是这次的配置
             recordHistory();
         } else {
-            tvPct.setText("失败");
+            ring.setImmediate(0);
+            setPct("0", true);
+            ringLabel.setText("失败");
+            taskPrimary.setText("返回");
+            taskSecondary.setText("复制报告");
         }
-        tvTaskText.setText(ok ? "卡刷包已生成" : "转换失败");
+        lastResultMessage = message;
+        taskTitle.setText(ok ? "卡刷包已生成" : "转换失败");
+        taskSub.setText(ok ? "已保存，可分享或去下载目录查看" : "查看日志后重试");
         appendLog(message);
         showPage(PAGE_TASK, true);
 
@@ -2387,40 +3079,50 @@ public class MainActivity extends Activity {
         // content:// 对用户没有意义，换成中文位置描述
         body = body.replaceAll("content://media/external/downloads/\\d+", "系统「下载」目录");
         body = body.replaceAll("content://com\\.android\\.providers\\.media\\.[^\\s]+", "系统「下载」目录");
-        Dialog d = GlassDialog.build(this,
-                !ok ? "转换失败"
-                        : (message.startsWith("转换完成，但缺少") ? "转换完成，但缺少关键分区" : "卡刷包已生成"),
-                body, "确定", null, "复制报告", new Runnable() {
-                    @Override
-                    public void run() {
-                        copy(message);
-                    }
-                });
-        GlassDialog.showAnimated(d);
+        String title = !ok ? "转换失败"
+                : (message.startsWith("转换完成，但缺少") ? "转换完成，但缺少关键分区" : "卡刷包已生成");
+        Dialog d = AsSheet.alert(this, title, body,
+                new String[]{"复制报告", "确定"},
+                new AsSheet.Run[]{
+                        new AsSheet.Run() {
+                            @Override
+                            public void run() {
+                                copy(message);
+                            }
+                        }
+                }, null);
+        d.setCanceledOnTouchOutside(false);
+    }
+
+    private void shareOutput() {
+        if (outputUri == null) {
+            toast("还没有生成卡刷包");
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.setType("application/zip");
+        i.putExtra(Intent.EXTRA_STREAM, outputUri);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(Intent.createChooser(i, "分享卡刷包"));
+        } catch (Exception e) {
+            toast("无法分享，请到下载目录查看");
+        }
     }
 
     private void copy(String text) {
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (cm != null) {
             cm.setPrimaryClip(ClipData.newPlainText("rom2card", text));
-            Toast.makeText(this, "已复制到剪贴板", Toast.LENGTH_SHORT).show();
+            toast("已复制到剪贴板");
         }
     }
 
     private void showError(String msg) {
         if (!alive()) return;
-        Dialog d = GlassDialog.build(this, "出错了", msg, "知道了", null, null, null);
-        GlassDialog.showAnimated(d);
-    }
-
-    /** 版本号从 Manifest 读，发版时只改一处，不会出现界面还写着旧版本的情况。 */
-    private String appVersion() {
-        try {
-            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
-            return "ROM2CardFlash v" + v + " · 转换内核沿用 v1.6";
-        } catch (Exception e) {
-            return "ROM2CardFlash · 转换内核沿用 v1.6";
-        }
+        Dialog d = AsSheet.alert(this, "出错了", msg,
+                new String[]{"知道了"}, null, null);
+        d.setCanceledOnTouchOutside(false);
     }
 
     private void showHelp() {
@@ -2446,7 +3148,7 @@ public class MainActivity extends Activity {
                 .append("· 刷入报错时看 zip 同目录的 xxx.zip.rom2cf.log。\n")
                 .append("· 不支持 payload.bin 格式。\n")
                 .append("· 刷机有风险，先备份；本工具不承担变砖责任。");
-        Dialog d = GlassDialog.build(this, "使用说明", sb.toString(), "知道了", null, null, null);
-        GlassDialog.showAnimated(d);
+        Dialog d = AsSheet.doc(this, "使用说明", sb.toString());
+        d.setCanceledOnTouchOutside(true);
     }
 }

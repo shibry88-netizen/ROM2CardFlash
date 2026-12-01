@@ -85,15 +85,6 @@ public final class ArchiveExtractor {
         } catch (Exception ignore) {
             // 未知大小
         }
-        if (compressedSize > 0) {
-            StatFs sf = new StatFs(ctx.getCacheDir().getAbsolutePath());
-            long avail = sf.getAvailableBytes();
-            if (avail < compressedSize * 2) {
-                throw new IOException("缓存空间不足：至少需要约 " + (compressedSize * 2 / 1048576)
-                        + " MB 可用空间（内部存储）");
-            }
-        }
-
         boolean zip;
         boolean gzip;
         try (InputStream probe = ctx.getContentResolver().openInputStream(uri)) {
@@ -112,12 +103,37 @@ public final class ArchiveExtractor {
         if (name.endsWith(".zip")) zip = true;
         if (name.endsWith(".tgz") || name.endsWith(".tar.gz") || name.endsWith(".gz")) zip = false;
 
+        // 解压后的大小：zip 能直接读中央目录；读不出来（scoped storage 下很常见）就只能边解边看
+        long expected = zip ? zipUncompressedSize(ctx, uri) : -1;
+        long need = expected > 0 ? expected + (64L << 20)
+                : (compressedSize > 0 ? compressedSize * 2 : -1);
+        if (need > 0) {
+            StatFs sf = new StatFs(ctx.getCacheDir().getAbsolutePath());
+            if (sf.getAvailableBytes() < need) {
+                throw new IOException("缓存空间不足：至少需要约 " + (need / 1048576)
+                        + " MB 可用空间（内部存储）");
+            }
+        }
+
         if (zip) {
-            extractZip(ctx, uri, dest, compressedSize, cb);
+            extractZip(ctx, uri, dest, compressedSize, expected, cb);
         } else {
             extractTarGz(ctx, uri, dest, compressedSize, cb);
         }
         return singleRoot(dest);
+    }
+
+    /** zip 里所有条目解压后的总大小；读不到（来源不支持 seek）时返回 -1。 */
+    private static long zipUncompressedSize(Context ctx, Uri uri) {
+        ZipSource zs = null;
+        try {
+            zs = openZip(ctx, uri);
+            return zs.uncompressedSize();
+        } catch (Throwable t) {
+            return -1;
+        } finally {
+            if (zs != null) zs.close();
+        }
     }
 
     private static File singleRoot(File dir) {
@@ -128,11 +144,14 @@ public final class ArchiveExtractor {
         return dir;
     }
 
-    private static void extractZip(Context ctx, Uri uri, File dest, long total, Progress cb)
-            throws IOException {
+    private static void extractZip(Context ctx, Uri uri, File dest, long total, long expected,
+                                  Progress cb) throws IOException {
         InputStream raw = ctx.getContentResolver().openInputStream(uri);
         if (raw == null) throw new IOException("无法打开 zip");
         CountingInputStream cis = new CountingInputStream(raw);
+        // 进度按落盘字节算：压缩包可能是 900MB 解压成 900KB 的极端情况，
+        // 按压缩流字节算会一开始就 100%，看起来像卡死
+        long written = 0;
         long lastCb = 0;
         try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(cis, 1 << 20))) {
             ZipEntry e;
@@ -148,21 +167,27 @@ public final class ArchiveExtractor {
                 if (parent != null && !parent.exists() && !parent.mkdirs()) {
                     throw new IOException("无法创建目录: " + parent);
                 }
-                if (cb != null) cb.progress(cis.count(), total, shortName(name));
+                if (cb != null) {
+                    cb.progress(written, expected > 0 ? expected : -1, shortName(name));
+                }
                 try (OutputStream o = new FileOutputStream(f)) {
                     int n;
                     while ((n = zis.read(buf)) > 0) {
                         o.write(buf, 0, n);
-                        long c = cis.count();
-                        // 每 1MB 报一次，避免 UI 线程被回调刷屏
-                        if (c - lastCb >= 1048576L) {
-                            lastCb = c;
-                            if (cb != null) cb.progress(c, total, shortName(name));
+                        written += n;
+                        // 每 2MB 报一次，避免 UI 线程被回调刷屏
+                        if (written - lastCb >= 2097152L) {
+                            lastCb = written;
+                            if (cb != null) {
+                                cb.progress(written, expected > 0 ? expected : -1, shortName(name));
+                            }
                         }
                     }
                 }
                 zis.closeEntry();
-                if (cb != null) cb.progress(cis.count(), total, shortName(name));
+                if (cb != null) {
+                    cb.progress(written, expected > 0 ? expected : -1, shortName(name));
+                }
             }
         } finally {
             raw.close();
@@ -451,6 +476,17 @@ public final class ArchiveExtractor {
             ZipEntry ze = zf.getEntry(path);
             if (ze == null) throw new IOException("not found: " + path);
             return zf.getInputStream(ze);
+        }
+
+        /** 所有条目解压后的总大小，用来给解压进度算百分比。 */
+        public long uncompressedSize() {
+            long sum = 0;
+            Enumeration<? extends ZipEntry> e = zf.entries();
+            while (e.hasMoreElements()) {
+                ZipEntry ze = e.nextElement();
+                if (!ze.isDirectory() && ze.getSize() > 0) sum += ze.getSize();
+            }
+            return sum;
         }
 
         /** 逐个打开 entry 的流是否支持 seek（决定能否零解压直读）。 */

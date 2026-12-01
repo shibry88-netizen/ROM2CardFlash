@@ -170,14 +170,4 @@ public final class Ui {
         return d;
     }
 
-    /** 依次淡入上浮，用于卡片入场。 */
-    public static void fadeInUp(View v, int delay) {
-        if (!animationsEnabled(v.getContext())) return;
-        v.setAlpha(0f);
-        v.setTranslationY(dpf(v.getContext(), 14));
-        v.animate().alpha(1f).translationY(0f)
-                .setStartDelay(delay)
-                .setDuration(DUR_SLOW)
-                .setInterpolator(Interp.spring()).start();
-    }
 }
