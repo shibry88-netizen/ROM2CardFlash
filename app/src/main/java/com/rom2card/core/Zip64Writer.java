@@ -47,11 +47,19 @@ public final class Zip64Writer implements Closeable {
     private CRC32 crc;
     private long entryBytes;
     private final byte[] zeroBuf = new byte[65536];
+    private final boolean aligned;
     private boolean closed;
     private boolean finishDone;
 
+    /** 卡刷包模式：条目数据按 64KB 对齐、大小按 4KB 补齐（update-binary 要用）。 */
     public Zip64Writer(OutputStream out) {
+        this(out, true);
+    }
+
+    /** aligned=false 用于线刷包：普通 zip，不需要对齐和 4KB 补齐。 */
+    public Zip64Writer(OutputStream out, boolean aligned) {
         this.out = out;
+        this.aligned = aligned;
     }
 
     /**
@@ -65,7 +73,7 @@ public final class Zip64Writer implements Closeable {
         boolean z64 = size > 0xffffffffL;
 
         final int baseHeaderLen = 30 + nb.length + (z64 ? 20 : 0);
-        long padTotal = (ALIGN - ((pos + baseHeaderLen) % ALIGN)) % ALIGN;
+        long padTotal = aligned ? (ALIGN - ((pos + baseHeaderLen) % ALIGN)) % ALIGN : 0;
 
         // extra 长度上限 65535，极少数情况下需要前置少量填充
         if (padTotal > 65515) {
@@ -116,7 +124,7 @@ public final class Zip64Writer implements Closeable {
         pos += header.length;
 
         long dataOffset = pos;
-        if (dataOffset % ALIGN != 0) {
+        if (aligned && dataOffset % ALIGN != 0) {
             throw new IOException("内部错误：zip 数据未对齐 " + dataOffset);
         }
         cur = new Entry(name, headerStart, dataOffset, executable);
@@ -166,7 +174,7 @@ public final class Zip64Writer implements Closeable {
             throw new IOException("条目 " + cur.name + " 写入字节数不符: 实际 "
                     + entryBytes + " 声明 " + cur.size);
         }
-        if (cur.size % 4096 != 0) {
+        if (aligned && cur.size % 4096 != 0) {
             throw new IOException("条目大小不是 4KB 整数倍: " + cur.name);
         }
         finished.add(cur);

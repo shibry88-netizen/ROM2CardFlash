@@ -55,7 +55,22 @@ public final class Planner {
     }
 
     public static final class Plan {
+        /** 输入是 fastboot 线刷包（转成卡刷包）。 */
+        public static final int KIND_FASTBOOT = 0;
+        /** 输入是 recovery 卡刷包（转成线刷包）。 */
+        public static final int KIND_RECOVERY = 1;
+
         public String scriptPath;
+        /** 输入包类型：线刷包 / 卡刷包。决定转换方向和结果文案。 */
+        public int sourceKind = KIND_FASTBOOT;
+        /** 卡刷包的 updater-script 路径（反向时替代 flash_all.bat）。 */
+        public String recoveryScriptPath;
+        /** 卡刷包断言里的设备代号。 */
+        public String device = "";
+        /** 文件型卡刷包：靠 package_extract_dir 释放文件，没有整分区镜像。 */
+        public boolean fileTypeRecovery;
+        /** 从 new.dat.br 还原出的块映像组数。 */
+        public int sdatGroups;
         public boolean guessedFromNames;
         public boolean rawBootSeen;
         public boolean disableVeritySeen;
@@ -81,6 +96,8 @@ public final class Planner {
         public String report() {
             StringBuilder sb = new StringBuilder();
             sb.append("ROM2CardFlash 分析报告\n");
+            sb.append("方向: ").append(sourceKind == KIND_RECOVERY
+                    ? "卡刷包 → 线刷包" : "线刷包 → 卡刷包").append('\n');
             sb.append("镜像条目: ").append(items.size())
                     .append("，写入: ").append(includeCount())
                     .append("，预计输出: ").append(fmtBytes(totalPaddedBytes())).append('\n');
@@ -152,7 +169,7 @@ public final class Planner {
             "super", "boot", "init_boot", "vendor_boot", "dtbo",
             "vbmeta", "vbmeta_system", "vbmeta_vendor"));
 
-    private static final Set<String> FIRMWARE = new HashSet<>(Arrays.asList(
+    static final Set<String> FIRMWARE = new HashSet<>(Arrays.asList(
             "bootloader", "bootloader1", "bootloader2", "sbl1", "sbl2", "sbl3",
             "xbl", "xbl_config", "xbl_config_gold", "xbl_elf", "abl", "abl_config",
             "rpm", "rpm_config", "tz", "tz_config", "hyp", "hyp_config",
@@ -180,6 +197,15 @@ public final class Planner {
         if (opt == null) opt = new Options();
         Plan plan = new Plan();
         if (step != null) step.step("读取文件列表…");
+        // 卡刷包的 system.new.dat.br + transfer.list 先折叠成虚拟 system.img：
+        // 后面的探测、勾选、转换都按普通 raw 镜像走，不用到处判断包类型。
+        int sdat = 0;
+        InputSource wrapped = RecoveryImages.wrap(src);
+        if (wrapped != src && wrapped instanceof RecoveryImages) {
+            sdat = ((RecoveryImages) wrapped).size();
+        }
+        src = wrapped;
+        plan.sdatGroups = sdat;
         List<String> files = src.listFiles();
         Map<String, String> lowerToPath = new HashMap<>();
         for (String f : files) {
@@ -187,10 +213,36 @@ public final class Planner {
         }
 
         String script = findScript(files, lowerToPath);
-        plan.scriptPath = script;
+        String recoveryScript = null;
+        if (script == null) {
+            recoveryScript = findRecoveryScript(files, lowerToPath);
+        }
+        if (recoveryScript != null) {
+            plan.sourceKind = Plan.KIND_RECOVERY;
+            plan.recoveryScriptPath = recoveryScript;
+            plan.scriptPath = recoveryScript;
+        } else {
+            plan.scriptPath = script;
+            // 没有 updater-script 但有 META-INF / payload.bin：仍然是卡刷包，只是脚本不可读
+            if (script == null && (lowerToPath.containsKey("meta-inf/com/google/android/update-binary")
+                    || hasFile(files, "meta-inf/com/google/android/"))) {
+                plan.sourceKind = Plan.KIND_RECOVERY;
+            }
+        }
 
         List<FlashScriptParser.Action> actions = new ArrayList<>();
-        if (script != null) {
+        if (recoveryScript != null) {
+            String text = readText(src, recoveryScript);
+            RecoveryScriptParser.Result rr = RecoveryScriptParser.parse(text);
+            actions.addAll(rr.actions);
+            plan.device = rr.device;
+            plan.fileTypeRecovery = rr.extractDirCount > 0 && rr.actions.isEmpty();
+            for (String w : rr.warnings) addWarningOnce(plan, w);
+            if (rr.unmappedExtracts > 0) {
+                addWarningOnce(plan, "脚本里有 " + rr.unmappedExtracts
+                        + " 处写入目标不是 by-name 分区（可能是 A/B 或厂商自定义路径），已按文件名推断");
+            }
+        } else if (script != null) {
             List<String> lines = readLines(src, script);
             FlashScriptParser.Result pr = FlashScriptParser.parse(lines);
             int usable = 0;
@@ -333,6 +385,31 @@ public final class Planner {
             }
         }
 
+        // 卡刷包：updater-script 不一定把每个镜像都逐条写出来（firmware-update 里
+        // 有些文件由厂商二进制处理，或者脚本用的是别名的分区名），未引用的镜像
+        // 按文件名补进列表，否则转出来的线刷包会缺一大截。
+        if (plan.sourceKind == Plan.KIND_RECOVERY) {
+            Set<String> usedPath = new HashSet<>();
+            for (Item it : byPartition.values()) {
+                if (it.srcPath != null) usedPath.add(it.srcPath.toLowerCase(Locale.ROOT));
+            }
+            for (String f : files) {
+                String lf = f.toLowerCase(Locale.ROOT);
+                if (!looksLikeImageFile(lf)) continue;
+                if (lf.endsWith("payload.bin")) continue;
+                if (usedPath.contains(lf)) continue;
+                String base = f.substring(f.lastIndexOf('/') + 1);
+                String part = aliasPartition(partitionFromFile(base));
+                String key = part.toLowerCase(Locale.ROOT);
+                if (byPartition.containsKey(key)) continue;
+                Item it = new Item();
+                it.partition = part;
+                it.srcPath = f;
+                it.referencedByScript = false;
+                byPartition.put(key, it);
+            }
+        }
+
         // 探测每个镜像
         int idx = 0;
         int cnt = byPartition.size();
@@ -357,57 +434,7 @@ public final class Planner {
         detectAlternatives(src, plan, byPartition, opt);
 
         // 应用包含规则
-        for (Item it : byPartition.values()) {
-            String p = it.partition.toLowerCase(Locale.ROOT);
-            if (it.srcPath == null) {
-                it.include = false;
-                continue;
-            }
-            if (it.alternative) {
-                it.include = false;
-                continue;
-            }
-            if (it.blocked) {
-                it.include = false;
-                continue;
-            }
-            if (it.unparsed) {
-                it.include = false;
-                it.reason = "文件名无法识别为分区镜像，已跳过（若是 super 分卷需先合并）";
-                continue;
-            }
-            if (it.srcSize <= 0) {
-                it.include = false;
-                it.reason = "镜像文件为空";
-                continue;
-            }
-            String lp = it.srcPath.toLowerCase(Locale.ROOT);
-            if (!looksLikeImageFile(lp)) {
-                it.include = false;
-                it.reason = "不是镜像文件";
-                continue;
-            }
-            String baseP = p.replaceAll("_[ab]$", "");
-            if (FIRMWARE.contains(baseP) && !opt.includeFirmware) {
-                it.include = false;
-                it.reason = "固件分区，卡刷有变砖风险，已跳过";
-                continue;
-            }
-            if (SKIP_BY_DEFAULT.contains(baseP)) {
-                if (baseP.equals("recovery")) {
-                    it.include = opt.includeRecovery;
-                    it.reason = opt.includeRecovery ? "" : "默认不刷 recovery（会覆盖 TWRP/SHRP）";
-                } else if (baseP.equals("cache")) {
-                    it.include = false;
-                    it.reason = "cache 分区无需刷写";
-                } else {
-                    it.include = opt.wipeData;
-                    it.reason = opt.wipeData ? "" : "默认不清除 Data";
-                }
-                continue;
-            }
-            it.include = true;
-        }
+        computeDefaults(byPartition.values(), opt);
 
         // super.img 与逻辑分区互斥、同一镜像多分区共用、关键分区检查，
         // 都放到 replan() 里做：界面勾选分区后要能按同一套规则重算，不能只算一次。
@@ -460,16 +487,79 @@ public final class Planner {
      * 分析阶段和界面上每次勾选分区都会走这里，保证"界面看到的"和"真正打进去的"
      * 永远是同一套规则；重算只动内存里的标记，不会重新读一次 8GB 的包。
      */
+    /**
+     * 按当前选项重算「默认规则」：哪些分区默认写入、哪些跳过。
+     *
+     * <p>分析时算一次，之后方向切换（线刷 → 卡刷 / 卡刷 → 线刷）也要重算——
+     * 固件分区在卡刷方向默认跳过，在线刷方向必须默认写入，同一份分析结果
+     * 不能两套规则混着用。
+     */
+    private static void computeDefaults(Iterable<Item> items, Options opt) {
+        if (opt == null) opt = new Options();
+        for (Item it : items) {
+            String p = it.partition.toLowerCase(Locale.ROOT);
+            if (it.srcPath == null) {
+                it.include = false;
+                continue;
+            }
+            if (it.alternative) {
+                it.include = false;
+                continue;
+            }
+            if (it.blocked) {
+                it.include = false;
+                continue;
+            }
+            if (it.unparsed) {
+                it.include = false;
+                it.reason = "文件名无法识别为分区镜像，已跳过（若是 super 分卷需先合并）";
+                continue;
+            }
+            if (it.srcSize <= 0) {
+                it.include = false;
+                it.reason = "镜像文件为空";
+                continue;
+            }
+            String lp = it.srcPath.toLowerCase(Locale.ROOT);
+            if (!looksLikeImageFile(lp)) {
+                it.include = false;
+                it.reason = "不是镜像文件";
+                continue;
+            }
+            String baseP = p.replaceAll("_[ab]$", "");
+            if (FIRMWARE.contains(baseP) && !opt.includeFirmware && !opt.toFastboot) {
+                it.include = false;
+                it.reason = "固件分区，卡刷有变砖风险，已跳过";
+                continue;
+            }
+            if (SKIP_BY_DEFAULT.contains(baseP)) {
+                if (baseP.equals("recovery")) {
+                    it.include = opt.includeRecovery;
+                    it.reason = opt.includeRecovery ? "" : "默认不刷 recovery（会覆盖 TWRP/SHRP）";
+                } else if (baseP.equals("cache")) {
+                    it.include = false;
+                    it.reason = "cache 分区无需刷写";
+                } else {
+                    it.include = opt.wipeData;
+                    it.reason = opt.wipeData ? "" : "默认不清除 Data";
+                }
+                continue;
+            }
+            it.include = true;
+            it.reason = "";
+        }
+    }
+
     public static void replan(Plan plan, Options opt) {
         if (plan == null) return;
         plan.customSelection = opt != null && opt.useSelection;
         // 上一次勾选算出来的提示要先撤掉，否则"全部"留下的固件警告会一直挂在那儿
         stripReplanWarnings(plan);
         for (Item it : plan.items) {
-            it.include = it.defaultInclude;
-            it.reason = it.defaultReason;
             it.dupOf = null;
         }
+        // 按当前方向重算默认值：从"线刷 → 卡刷"切到反向后，固件分区的默认值不同
+        computeDefaults(plan.items, opt);
         if (plan.customSelection) applySelection(plan, opt);
         applySuperRule(plan);
         assignDuplicates(plan);
@@ -523,7 +613,7 @@ public final class Planner {
             }
         }
 
-        if (opt.includeFirmware) return;
+        if (opt.includeFirmware || opt.toFastboot) return;
         List<String> fw = new ArrayList<>();
         for (Item it : plan.items) {
             if (!it.include) continue;
@@ -698,7 +788,9 @@ public final class Planner {
     }
 
     private static final String[] IMAGE_SUFFIX = {
-            ".img", ".bin", ".raw", ".zst", ".gz", ".xz", ".lz4"};
+            ".img", ".bin", ".raw", ".zst", ".gz", ".xz", ".lz4",
+            // 卡刷包的 firmware-update 里固件常用厂商后缀，fastboot 照样能刷
+            ".elf", ".mbn"};
 
     /** 文件名是否像分区镜像（含 super.img.zst 这类压缩镜像）。 */
     static boolean looksLikeImageFile(String lowerPath) {
@@ -712,6 +804,17 @@ public final class Planner {
      * 由文件名推断分区名。反复剥离镜像/压缩后缀：
      * super.img.zst -> super，boot.img -> boot，system.img.bin -> system。
      */
+    /** firmware-update 里常见的文件名与分区名对不上，按 MIUI 线刷包的约定补一下。 */
+    static String aliasPartition(String name) {
+        String k = name.toLowerCase(Locale.ROOT);
+        if (k.equals("non-hlos")) return "modem";
+        if (k.equals("emmc_appsboot")) return "aboot";
+        if (k.equals("adspso")) return "dsp";
+        if (k.equals("btfm")) return "bluetooth";
+        if (k.equals("lksecapp")) return "lksecapp";
+        return name;
+    }
+
     static String partitionFromFile(String fileName) {
         String s = fileName;
         boolean changed = true;
@@ -942,6 +1045,43 @@ public final class Planner {
             }
         }
         return null;
+    }
+
+    /** 卡刷包的 META-INF/com/google/android/updater-script（可能套在子目录里）。 */
+    static String findRecoveryScript(List<String> files, Map<String, String> lowerToPath) {
+        String direct = lowerToPath.get("meta-inf/com/google/android/updater-script");
+        if (direct != null) return direct;
+        for (String f : files) {
+            String lf = f.toLowerCase(Locale.ROOT);
+            if (lf.endsWith("/meta-inf/com/google/android/updater-script")) return f;
+        }
+        return null;
+    }
+
+    private static boolean hasFile(List<String> files, String lowerPrefix) {
+        for (String f : files) {
+            if (f.toLowerCase(Locale.ROOT).startsWith(lowerPrefix)) return true;
+        }
+        return false;
+    }
+
+    /** 读整个文本（updater-script 几十 KB 到几百 KB，一次读完最快）。 */
+    static String readText(InputSource src, String path) throws IOException {
+        InputStream in = src.open(path);
+        try {
+            java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream(64 * 1024);
+            byte[] buf = new byte[64 * 1024];
+            int r;
+            long total = 0;
+            while ((r = in.read(buf)) > 0) {
+                bo.write(buf, 0, r);
+                total += r;
+                if (total > 8L * 1024 * 1024) break;   // 脚本不可能这么大，防异常文件
+            }
+            return new String(bo.toByteArray(), StandardCharsets.UTF_8);
+        } finally {
+            in.close();
+        }
     }
 
     static List<String> readLines(InputSource src, String path) throws IOException {

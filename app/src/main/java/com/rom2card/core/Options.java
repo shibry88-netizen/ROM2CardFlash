@@ -20,6 +20,13 @@ public final class Options {
     public boolean generateFastbootScript = true;
     /** 用户选择的 Root 修补镜像（源文件路径），用来替换包内原版 init_boot / boot；null 为不使用。 */
     public String rootPatchSource;
+    /**
+     * 转换方向：false = 线刷包 → 卡刷包（默认），true = 卡刷包 → 线刷包。
+     *
+     * <p>反向时固件分区不再默认跳过——线刷本来就是刷固件的正常方式，
+     * 跳过 xbl / modem 只会得到一个不完整的线刷包。
+     */
+    public boolean toFastboot;
 
     /**
      * 用户在分区页手动勾选后置为 true。
@@ -62,6 +69,7 @@ public final class Options {
         o.includeFirmware = includeFirmware;
         o.generateFastbootScript = generateFastbootScript;
         o.rootPatchSource = rootPatchSource;
+        o.toFastboot = toFastboot;
         o.useSelection = useSelection;
         o.selected.addAll(selected);
         return o;

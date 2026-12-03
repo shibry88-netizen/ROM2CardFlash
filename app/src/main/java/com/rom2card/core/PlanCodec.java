@@ -21,7 +21,7 @@ import java.util.List;
 public final class PlanCodec {
 
     private static final int MAGIC = 0x52324350;   // 'R' '2' 'C' 'P'
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
 
     private PlanCodec() {
     }
@@ -47,14 +47,19 @@ public final class PlanCodec {
         DataInputStream in = new DataInputStream(new ByteArrayInputStream(data));
         if (in.readInt() != MAGIC) throw new IOException("快照格式不匹配");
         int ver = in.readInt();
-        if (ver != VERSION) throw new IOException("快照版本 " + ver + " 不受支持");
-        return read(in);
+        if (ver != VERSION && ver != 1) throw new IOException("快照版本 " + ver + " 不受支持");
+        return read(in, ver);
     }
 
     // ------------------------------------------------------------------ 写
 
     private static void write(DataOutputStream o, Planner.Plan p) throws IOException {
         str(o, p.scriptPath);
+        o.writeInt(p.sourceKind);
+        str(o, p.recoveryScriptPath);
+        str(o, p.device);
+        o.writeBoolean(p.fileTypeRecovery);
+        o.writeInt(p.sdatGroups);
         o.writeBoolean(p.guessedFromNames);
         o.writeBoolean(p.rawBootSeen);
         o.writeBoolean(p.disableVeritySeen);
@@ -97,9 +102,16 @@ public final class PlanCodec {
 
     // ------------------------------------------------------------------ 读
 
-    private static Planner.Plan read(DataInputStream in) throws IOException {
+    private static Planner.Plan read(DataInputStream in, int ver) throws IOException {
         Planner.Plan p = new Planner.Plan();
         p.scriptPath = str(in);
+        if (ver >= 2) {
+            p.sourceKind = in.readInt();
+            p.recoveryScriptPath = str(in);
+            p.device = str(in);
+            p.fileTypeRecovery = in.readBoolean();
+            p.sdatGroups = in.readInt();
+        }
         p.guessedFromNames = in.readBoolean();
         p.rawBootSeen = in.readBoolean();
         p.disableVeritySeen = in.readBoolean();

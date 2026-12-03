@@ -272,7 +272,12 @@ public final class HistoryStore {
             if (plen > data.length) throw new IOException("快照长度异常");
             byte[] buf = new byte[plen];
             i.readFully(buf);
-            e.plan = PlanCodec.decode(buf);
+            try {
+                e.plan = PlanCodec.decode(buf);
+            } catch (Throwable t) {
+                // 旧版本快照（字段变了）只让这一条退回"重新分析"，不影响其它记录
+                e.plan = null;
+            }
         }
         if (e.kind.isEmpty()) e.kind = "zip";
         return e;

@@ -6,13 +6,15 @@ BT=$SDK/build-tools/34.0.0
 PLAT=$SDK/platforms/android-34/android.jar
 # 纯 Java 的 zstd 解码（super.img.zst），已裁剪到只含 zstd 与基础类
 AC=libs/aircompressor-zstd.jar
+# 卡刷包的 system.new.dat.br 需要的纯 Java brotli 解码器（约 96KB）
+BR=libs/brotli-dec.jar
 rm -rf build
 mkdir -p build/classes build/dex build/gen
 "$BT/aapt2" compile --dir app/src/main/res -o build/res.zip
 "$BT/aapt2" link -o build/base.apk -I "$PLAT" --manifest app/src/main/AndroidManifest.xml -R build/res.zip --auto-add-overlay --java build/gen
-javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$PLAT" -cp "$AC" -d build/classes $(find app/src/main/java build/gen -name '*.java')
+javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$PLAT" -cp "$AC:$BR" -d build/classes $(find app/src/main/java build/gen -name '*.java')
 jar cf build/classes.jar -C build/classes .
-"$BT/d8" --lib "$PLAT" --min-api 24 --output build/dex build/classes.jar "$AC"
+"$BT/d8" --lib "$PLAT" --min-api 24 --output build/dex build/classes.jar "$AC" "$BR"
 cp build/base.apk build/unsigned.apk
 (cd build/dex && zip -q -X ../unsigned.apk classes.dex)
 "$BT/zipalign" -f -p 4 build/unsigned.apk build/aligned.apk

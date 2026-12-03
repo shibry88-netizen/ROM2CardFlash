@@ -77,12 +77,23 @@ public final class FastbootScriptGenerator {
     // ---------------------------------------------------------------- Windows
 
     public static String bat(List<ConverterEngine.EntryInfo> entries, Options opt, Planner.Plan plan) {
+        return bat(entries, opt, plan, false);
+    }
+
+    /**
+     * @param root true = 独立线刷包（脚本与 images/ 同级），false = 卡刷包里的 pc_fastboot/ 子目录
+     */
+    public static String bat(List<ConverterEngine.EntryInfo> entries, Options opt,
+                             Planner.Plan plan, boolean root) {
+        String up = root ? "" : "..\\";
         Model m = build(entries, opt, plan);
         StringBuilder sb = new StringBuilder();
         sb.append("@echo off\r\n");
         sb.append("REM ============================================================\r\n");
         sb.append("REM  ROM2CardFlash - PC fastboot flash script\r\n");
-        sb.append("REM  Generated together with the recovery flashable zip.\r\n");
+        sb.append(root
+                ? "REM  Standalone fastboot package (converted from a recovery zip).\r\n"
+                : "REM  Generated together with the recovery flashable zip.\r\n");
         sb.append("REM  IMPORTANT: this script does NOT relock the bootloader.\r\n");
         sb.append("REM  Locking BL with a modified ROM will hard-brick the device.\r\n");
         sb.append("REM ============================================================\r\n");
@@ -125,7 +136,7 @@ public final class FastbootScriptGenerator {
         // 把补零后的镜像截回真实大小（仅对需要截断的条目）
         for (ConverterEngine.EntryInfo e : entries) {
             if (e.paddedSize != e.rawSize) {
-                String p = "%~dp0..\\" + e.zipName.replace('/', '\\');
+                String p = "%~dp0" + up + e.zipName.replace('/', '\\');
                 sb.append("powershell -NoProfile -Command \"$f='").append(p)
                         .append("';$s=[IO.File]::OpenWrite($f);$s.SetLength(")
                         .append(e.rawSize).append(");$s.Close()\"\r\n");
@@ -141,7 +152,7 @@ public final class FastbootScriptGenerator {
             sb.append("echo.\r\n");
             sb.append("echo   [1/2] Flashing physical partitions...\r\n");
             for (ConverterEngine.EntryInfo e : m.physical) {
-                String p = "..\\" + e.zipName.replace('/', '\\');
+                String p = up + e.zipName.replace('/', '\\');
                 sb.append("echo   - ").append(e.partition).append(" (")
                         .append(e.rawSize / 1048576).append(" MB)\r\n");
                 sb.append("fastboot").append(vbmetaFlags(m, e.partition))
@@ -171,7 +182,7 @@ public final class FastbootScriptGenerator {
             sb.append("  exit /b 1\r\n");
             sb.append(")\r\n");
             for (ConverterEngine.EntryInfo e : m.logical) {
-                String p = "..\\" + e.zipName.replace('/', '\\');
+                String p = up + e.zipName.replace('/', '\\');
                 sb.append("echo   - ").append(e.partition).append(" (")
                         .append(e.rawSize / 1048576).append(" MB)\r\n");
                 sb.append("fastboot").append(vbmetaFlags(m, e.partition))
@@ -206,6 +217,12 @@ public final class FastbootScriptGenerator {
     // ------------------------------------------------------------- Linux/macOS
 
     public static String sh(List<ConverterEngine.EntryInfo> entries, Options opt, Planner.Plan plan) {
+        return sh(entries, opt, plan, false);
+    }
+
+    public static String sh(List<ConverterEngine.EntryInfo> entries, Options opt,
+                            Planner.Plan plan, boolean root) {
+        String up = root ? "" : "../";
         Model m = build(entries, opt, plan);
         StringBuilder sb = new StringBuilder();
         sb.append("#!/bin/sh\n");
@@ -242,7 +259,8 @@ public final class FastbootScriptGenerator {
         for (ConverterEngine.EntryInfo e : entries) {
             if (e.paddedSize != e.rawSize) {
                 sb.append("# trim padded image back to its real size\n");
-                sb.append("truncate -s ").append(e.rawSize).append(" \"../").append(e.zipName).append("\"\n");
+                sb.append("truncate -s ").append(e.rawSize).append(" \"").append(up)
+                        .append(e.zipName).append("\"\n");
             }
         }
 
@@ -253,7 +271,8 @@ public final class FastbootScriptGenerator {
                 sb.append("echo   \"- ").append(e.partition).append(" (")
                         .append(e.rawSize / 1048576).append(" MB)\"\n");
                 sb.append("fastboot").append(vbmetaFlags(m, e.partition))
-                        .append(" flash ").append(e.partition).append(" \"../").append(e.zipName).append("\"\n");
+                        .append(" flash ").append(e.partition).append(" \"").append(up)
+                        .append(e.zipName).append("\"\n");
             }
         }
 
@@ -274,7 +293,8 @@ public final class FastbootScriptGenerator {
                 sb.append("echo   \"- ").append(e.partition).append(" (")
                         .append(e.rawSize / 1048576).append(" MB)\"\n");
                 sb.append("fastboot").append(vbmetaFlags(m, e.partition))
-                        .append(" flash ").append(e.partition).append(" \"../").append(e.zipName).append("\"\n");
+                        .append(" flash ").append(e.partition).append(" \"").append(up)
+                        .append(e.zipName).append("\"\n");
             }
         }
 
@@ -295,18 +315,32 @@ public final class FastbootScriptGenerator {
     // ------------------------------------------------------------------ README
 
     public static String readme(List<ConverterEngine.EntryInfo> entries, Options opt, Planner.Plan plan) {
+        return readme(entries, opt, plan, false);
+    }
+
+    public static String readme(List<ConverterEngine.EntryInfo> entries, Options opt,
+                                Planner.Plan plan, boolean root) {
+        String up = root ? "" : "../";
         Model m = build(entries, opt, plan);
         StringBuilder sb = new StringBuilder();
-        sb.append("ROM2CardFlash 生成的电脑线刷脚本（不回锁 BL）\n");
+        sb.append(root ? "ROM2CardFlash 生成的线刷包（不回锁 BL）\n"
+                : "ROM2CardFlash 生成的电脑线刷脚本（不回锁 BL）\n");
         sb.append("================================================\n\n");
-        sb.append("本目录的脚本与卡刷包写入的分区完全一致，可在没有 TWRP/SHRP 的情况下\n");
-        sb.append("用电脑 fastboot 刷入同一套镜像。\n\n");
+        if (root) {
+            sb.append("本目录是一个完整的 fastboot 线刷包：images/ 里是从卡刷包还原出来的镜像，\n");
+            sb.append("脚本刷写的分区与卡刷包 updater-script 完全一致，没有 TWRP/SHRP 也能刷。\n\n");
+        } else {
+            sb.append("本目录的脚本与卡刷包写入的分区完全一致，可在没有 TWRP/SHRP 的情况下\n");
+            sb.append("用电脑 fastboot 刷入同一套镜像。\n\n");
+        }
         sb.append("文件说明\n");
         sb.append("  flash_all.bat   Windows 双击运行\n");
         sb.append("  flash_all.sh    Linux / macOS：chmod +x flash_all.sh && ./flash_all.sh\n");
-        sb.append("  ../images/      镜像目录（脚本按相对路径引用，请勿单独移动脚本）\n\n");
+        sb.append("  ").append(up).append("images/      镜像目录（脚本按相对路径引用，请勿单独移动脚本）\n\n");
         sb.append("使用步骤\n");
-        sb.append("  1. 把整个卡刷包 zip 解压到电脑任意目录（路径尽量不含中文和空格）。\n");
+        sb.append(root
+                ? "  1. 把整个线刷包 zip 解压到电脑任意目录（路径尽量不含中文和空格）。\n"
+                : "  1. 把整个卡刷包 zip 解压到电脑任意目录（路径尽量不含中文和空格）。\n");
         sb.append("  2. 电脑安装 Android platform-tools，命令行执行 fastboot --version 能输出版本。\n");
         sb.append("  3. 手机关机后按住「音量下 + 电源键」进入 fastboot 模式，USB 连接电脑，\n");
         sb.append("     执行 fastboot devices 能看到设备序列号。\n");
@@ -324,7 +358,7 @@ public final class FastbootScriptGenerator {
         }
         sb.append("\n重要说明\n");
         sb.append("  * 脚本不包含 fastboot oem lock / fastboot flashing lock，不会回锁 BL。\n");
-        sb.append("    官改包回锁 BL 会触发校验失败导致变砖，请勿自行回锁。\n");
+        sb.append("    回锁 BL 会触发校验失败导致变砖，请勿自行回锁。\n");
         if (m.wipeData) {
             sb.append("  * 本次勾选了「清除 Data」：会写入 userdata.img，手机数据将被清空。\n");
         } else {
@@ -335,7 +369,16 @@ public final class FastbootScriptGenerator {
         } else {
             sb.append("  * recovery 分区不会被刷写，TWRP/SHRP 保留。\n");
         }
-        sb.append("  * 固件类分区（bootloader / xbl / abl / modem 等）一律不刷。\n");
+        boolean anyFirmware = false;
+        for (ConverterEngine.EntryInfo e : entries) {
+            if (Planner.FIRMWARE.contains(base(e.partition))) anyFirmware = true;
+        }
+        if (anyFirmware) {
+            sb.append("  * 本次包含固件分区（bootloader / xbl / abl / modem 等）：\n");
+            sb.append("    线刷刷固件是常规操作，但刷错 xbl / abl 会直接变砖，请确认包与机型严格匹配。\n");
+        } else {
+            sb.append("  * 固件类分区（bootloader / xbl / abl / modem 等）不会刷写。\n");
+        }
         if (m.hasSuper) {
             sb.append("  * 包内含 super.img：已整体刷写 super，逻辑分区（system/vendor 等）不再单独刷。\n");
         } else if (!m.logical.isEmpty()) {

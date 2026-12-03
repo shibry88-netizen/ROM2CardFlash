@@ -82,6 +82,11 @@ public class MainActivity extends Activity {
 
     private static final String GITHUB_URL = "https://github.com/shibry88-netizen/ROM2CardFlash";
 
+    /** 转换方向：线刷包 → 卡刷包（v3.x 原有功能）。 */
+    private static final int DIR_CARD = 0;
+    /** 转换方向：卡刷包 → 线刷包（v3.3 新增）。 */
+    private static final int DIR_FASTBOOT = 1;
+
     /** 引导链：换内核、修快充 / 相机 / 指纹时的最小集合 */
     private static final String[] BOOT_PART_LIST = {
             "boot", "init_boot", "vendor_boot", "dtbo",
@@ -117,6 +122,10 @@ public class MainActivity extends Activity {
     private int tabHeight;
 
     // 首页
+    private int direction = DIR_CARD;
+    private AsSegmented dirSeg;
+    private TextView ledeText;
+    private TextView partsLede;
     private View pickerCard;
     private TextView pickerTitle;
     private TextView pickerSub;
@@ -168,6 +177,7 @@ public class MainActivity extends Activity {
     private TextView tvLog;
     private final AsStepDot[] stepDots = new AsStepDot[4];
     private final TextView[] stepVals = new TextView[4];
+    private final TextView[] stepNameViews = new TextView[4];
     private AsButton taskPrimary;
     private AsButton taskSecondary;
     private final List<String> logs = new ArrayList<>();
@@ -265,6 +275,25 @@ public class MainActivity extends Activity {
         refreshInputText();
         refreshOutputText();
         showPage(PAGE_HOME, false);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent == null) return;
+        setIntent(intent);
+        // 正在打包时切包会把任务和界面对不上，等这一轮结束再说
+        if (busy) {
+            toast("正在打包，完成后再换包");
+            return;
+        }
+        handleIntent(intent);
+        refreshInputText();
+        refreshOutputText();
+        if (btnAnalyze != null) btnAnalyze.setText("分析包内容");
+        setDirection(direction, false);
+        showPage(PAGE_HOME, true);
+        toast("已载入 " + (inputName == null ? "新包" : inputName));
     }
 
     @Override
@@ -596,7 +625,18 @@ public class MainActivity extends Activity {
         if (model.length() > 18) model = "本机";
         eyebrow(col, (model.isEmpty() ? "本机" : model) + " · 全离线转换", As.GREEN);
         titleText(col, "刷写");
-        lede(col, "线刷包 → TWRP / SHRP 卡刷包，全程在手机上完成。");
+        ledeText = lede(col, "线刷包 → TWRP / SHRP 卡刷包，全程在手机上完成。");
+
+        // ② 方向：默认线刷转卡刷，切到卡刷转线刷后全界面文案跟着变
+        dirSeg = new AsSegmented(this, new String[]{"线刷 → 卡刷", "卡刷 → 线刷"});
+        dirSeg.setIndex(0, false);
+        dirSeg.setOnSeg(new AsSegmented.OnSeg() {
+            @Override
+            public void onSeg(int index) {
+                setDirection(index == 1 ? DIR_FASTBOOT : DIR_CARD, true);
+            }
+        });
+        col.addView(dirSeg, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(34), 20));
 
         // ① 选包：整块可点，弹出 iOS 风格的选择表
         pickerCard = new AsCard(this);
@@ -728,15 +768,84 @@ public class MainActivity extends Activity {
             }
         });
 
-        homeFoot = As.text(this,
-                "不写入 Recovery · 不自动重启 · 包内固件默认跳过",
-                12.5f, As.INK3, false);
+        homeFoot = As.text(this, footText(), 12.5f, As.INK3, false);
         homeFoot.setGravity(Gravity.CENTER);
         homeFoot.setLineSpacing(dp(3), 1f);
         homeFoot.setPadding(0, dp(14), 0, 0);
         col.addView(homeFoot);
 
         return sv;
+    }
+
+    // ---------------------------------------------------------------- 方向
+
+    private String srcName() {
+        return direction == DIR_FASTBOOT ? "卡刷包" : "线刷包";
+    }
+
+    private String footText() {
+        return direction == DIR_FASTBOOT
+                ? "images/ + flash_all 脚本 · 不回锁 BL · 固件照常写入"
+                : "不写入 Recovery · 不自动重启 · 包内固件默认跳过";
+    }
+
+    /**
+     * 切换转换方向。
+     *
+     * <p>方向变了，当前选中的包就不再适用（线刷包没法再转一次线刷），
+     * 所以手动切换时直接把会话清空，省得用户拿着旧分析结果点了生成才发现不对。
+     */
+    private void setDirection(int dir, boolean byUser) {
+        if (dir != DIR_CARD && dir != DIR_FASTBOOT) dir = DIR_CARD;
+        boolean changed = dir != direction;
+        direction = dir;
+        if (dirSeg != null && dirSeg.index() != dir) dirSeg.setIndex(dir, false);
+        if (changed && byUser && (treeUri != null || archiveUri != null)) {
+            treeUri = null;
+            archiveUri = null;
+            extractedDir = null;
+            inputName = null;
+            plan = null;
+            inputBytes = -1;
+            rootPatchSource = null;
+            resetAutoOutput();
+            resetSel();
+            if (btnAnalyze != null) btnAnalyze.setText("分析包内容");
+            toast("已切换为" + (dir == DIR_FASTBOOT ? "卡刷 → 线刷" : "线刷 → 卡刷")
+                    + "，请重新选包");
+        }
+        applyDirectionText();
+    }
+
+    private void applyDirectionText() {
+        if (ledeText != null) {
+            ledeText.setText(direction == DIR_FASTBOOT
+                    ? "卡刷包 → 电脑 fastboot 线刷包，手机上直接重打包。"
+                    : "线刷包 → TWRP / SHRP 卡刷包，全程在手机上完成。");
+        }
+        if (pickerTitle != null) {
+            boolean has = treeUri != null || archiveUri != null;
+            pickerTitle.setText(has
+                    ? (TextUtils.isEmpty(inputName) ? "已选择" + srcName() : inputName)
+                    : "选择" + srcName());
+            pickerSub.setText(has ? "点按更换" + srcName()
+                    : (direction == DIR_FASTBOOT
+                    ? "recovery 卡刷包 zip，或解压后的文件夹"
+                    : "压缩包，或包含 images 的文件夹"));
+        }
+        if (homeFoot != null && plan == null) homeFoot.setText(footText());
+        if (partsLede != null) {
+            partsLede.setText(direction == DIR_FASTBOOT
+                    ? "勾选要写进线刷包的镜像，没勾的不会出现在 images/ 里。"
+                    : "勾选要写进卡刷包的镜像，没勾的保持手机上现有版本。");
+        }
+        refreshStepNames();
+        if (taskTitle != null && !busy && plan == null) {
+            taskTitle.setText(direction == DIR_FASTBOOT
+                    ? "选择卡刷包 → 分析 → 生成线刷包" : "选择线刷包 → 分析 → 生成卡刷包");
+        }
+        updateScopeHint();
+        updateConvertLabel();
     }
 
     private TextView pkgStat(LinearLayout parent, String label) {
@@ -766,8 +875,11 @@ public class MainActivity extends Activity {
     }
 
     private void showPickSheet() {
-        AsSheet.sheet(this, "选择线刷包来源",
-                new String[]{"选择压缩包（.zip / .tgz）", "选择文件夹（images 的上一级）"},
+        AsSheet.sheet(this, "选择" + srcName() + "来源",
+                new String[]{direction == DIR_FASTBOOT
+                        ? "选择卡刷包 zip" : "选择压缩包（.zip / .tgz）",
+                        direction == DIR_FASTBOOT
+                                ? "选择文件夹（解压后的卡刷包）" : "选择文件夹（images 的上一级）"},
                 new AsSheet.Run[]{
                         new AsSheet.Run() {
                             @Override
@@ -802,9 +914,13 @@ public class MainActivity extends Activity {
         if (mode == 1) {
             s = "只换 boot / init_boot / vendor_boot / dtbo / vbmeta，适合修快充、相机、指纹。";
         } else if (mode == 2) {
-            s = "连固件分区一起写，风险最高；刷错 bootloader 会变砖。";
+            s = direction == DIR_FASTBOOT
+                    ? "全部写入，包含固件；线刷刷固件是常规操作，但刷错 bootloader 仍会变砖。"
+                    : "连固件分区一起写，风险最高；刷错 bootloader 会变砖。";
         } else {
-            s = "系统 + 引导链，跳过固件与 recovery；保留数据升级用这个。";
+            s = direction == DIR_FASTBOOT
+                    ? "系统 + 引导链 + 固件，跳过 recovery；完整的线刷包用这个。"
+                    : "系统 + 引导链，跳过固件与 recovery；保留数据升级用这个。";
         }
         if (plan == null && pendingPreset > 0) s = s + "（分析后生效）";
         scopeHint.setText(s);
@@ -847,7 +963,9 @@ public class MainActivity extends Activity {
 
         partsEyebrow = eyebrow(col, "尚未分析", 0);
         titleText(col, "分区");
-        lede(col, "勾选要写进卡刷包的镜像，没勾的保持手机上现有版本。");
+        partsLede = lede(col, direction == DIR_FASTBOOT
+                ? "勾选要写进线刷包的镜像，没勾的不会出现在 images/ 里。"
+                : "勾选要写进卡刷包的镜像，没勾的保持手机上现有版本。");
 
         filterSeg = new AsSegmented(this, new String[]{"全部", "引导", "系统", "固件"});
         filterSeg.setIndex(0, false);
@@ -949,6 +1067,7 @@ public class MainActivity extends Activity {
         col.addView(partsNote);
 
         btnConvert = new AsButton(this, "生成卡刷包", AsButton.PRIMARY);
+        updateConvertLabel();
         col.addView(btnConvert, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(52), 18));
         btnConvert.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1027,6 +1146,7 @@ public class MainActivity extends Activity {
 
     private String scriptShort(Planner.Plan p) {
         if (p == null) return "—";
+        if (p.recoveryScriptPath != null) return "updater";   // 卡刷包的 Edify 脚本，全名太长会把三列撑开
         if (p.scriptPath != null) {
             int slash = p.scriptPath.lastIndexOf('/');
             String name = slash >= 0 ? p.scriptPath.substring(slash + 1) : p.scriptPath;
@@ -1047,14 +1167,14 @@ public class MainActivity extends Activity {
             selBytesText.setText("0 MB");
             btnConvert.setEnabled(false);
             partsNote.setText("");
-            partsFoot.setText("先在首页选好线刷包并分析");
+            partsFoot.setText("先在首页选好" + srcName() + "并分析");
             altTitle.setVisibility(View.GONE);
 
             AsCard empty = new AsCard(this);
             empty.padding(16, 26, 16, 26);
             TextView a = As.text(this, "还没有分区清单", 15f, As.INK, true);
             a.setGravity(Gravity.CENTER);
-            TextView b = As.text(this, "回到首页选择线刷包，点「分析包内容」。",
+            TextView b = As.text(this, "回到首页选择" + srcName() + "，点「分析包内容」。",
                     12.5f, As.INK2, false);
             b.setGravity(Gravity.CENTER);
             b.setPadding(0, dp(8), 0, 0);
@@ -1072,7 +1192,7 @@ public class MainActivity extends Activity {
         partsEyebrow.setText("已分析 · " + total + " 个分区");
         selCountText.setText(String.valueOf(plan.includeCount()));
         selBytesText.setText(fmtSize(plan.totalPaddedBytes()));
-        btnConvert.setEnabled(!busy);
+        btnConvert.setEnabled(!busy && plan.includeCount() > 0);
 
         boolean hasAlt = false;
         for (Planner.Item it : plan.items) if (it.alternative) hasAlt = true;
@@ -1112,12 +1232,19 @@ public class MainActivity extends Activity {
         }
 
         if (shown == 0) {
-            TextView empty = As.text(this,
-                    filter == 1 ? "这个包里没有引导分区"
-                            : filter == 2 ? "这个包里没有系统分区"
-                            : filter == 3 ? "这个包里没有固件分区" : "没有可显示的分区",
-                    13f, As.INK3, false);
+            // 整个包一个分区都没解析出来时，把原因直接写在列表里：
+            // "没有可显示的分区"这种话对文件型卡刷包 / payload 包毫无帮助
+            String msg;
+            if (plan.items.isEmpty() && !plan.warnings.isEmpty()) {
+                msg = plan.warnings.get(0);
+            } else {
+                msg = filter == 1 ? "这个包里没有引导分区"
+                        : filter == 2 ? "这个包里没有系统分区"
+                        : filter == 3 ? "这个包里没有固件分区" : "没有可显示的分区";
+            }
+            TextView empty = As.text(this, msg, 13f, As.INK3, false);
             empty.setGravity(Gravity.CENTER);
+            empty.setLineSpacing(dp(4), 1f);
             empty.setPadding(dp(16), dp(30), dp(16), dp(30));
             card.addView(empty);
         } else {
@@ -1125,8 +1252,9 @@ public class MainActivity extends Activity {
             line.setBackgroundColor(0x12000000);
             card.addView(line, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, As.dp(this, 0.5f))));
-            TextView foot = As.text(this,
-                    "固件分区刷错会变砖，且卡刷写固件风险高于 fastboot，仅在明确需要时勾选。",
+            TextView foot = As.text(this, direction == DIR_FASTBOOT
+                            ? "线刷固件是常规操作，固件分区默认一起写入；xbl / abl 刷错仍会变砖。"
+                            : "固件分区刷错会变砖，且卡刷写固件风险高于 fastboot，仅在明确需要时勾选。",
                     11.5f, As.INK3, false);
             foot.setLineSpacing(dp(3), 1f);
             foot.setPadding(dp(16), dp(12), dp(16), dp(12));
@@ -1331,7 +1459,11 @@ public class MainActivity extends Activity {
     }
 
     private void confirmSelectAll() {
-        String msg = "全选会把固件分区（xbl / abl / modem / tz 等）一起写进卡刷包。\n\n"
+        String msg = direction == DIR_FASTBOOT
+                ? "全选会把包里所有分区（含固件）写进线刷包。\n\n"
+                + "线刷刷固件是常规操作，但 xbl / abl 刷错仍会变砖；"
+                + "刷前请确认包与机型严格匹配。"
+                : "全选会把固件分区（xbl / abl / modem / tz 等）一起写进卡刷包。\n\n"
                 + "卡刷写 bootloader 中途断电会直接变砖，只有明确需要时才这么做；"
                 + "只想修快充、换内核，用「仅引导」就够。";
         Dialog d = AsSheet.sheet(this, msg, new String[]{"仍然全选"},
@@ -1379,7 +1511,9 @@ public class MainActivity extends Activity {
                 sb.append("将写入 ").append(plan.includeCount()).append(" 个分区");
             }
         } else {
-            sb.append("默认规则：系统 + 引导链，跳过固件与 recovery");
+            sb.append(direction == DIR_FASTBOOT
+                    ? "默认规则：系统 + 引导链 + 固件，跳过 recovery"
+                    : "默认规则：系统 + 引导链，跳过固件与 recovery");
         }
         if (plan.guessedFromNames) {
             sb.append("\n未找到刷机脚本，按文件名推断分区");
@@ -1471,17 +1605,21 @@ public class MainActivity extends Activity {
 
     private void updateConvertLabel() {
         if (btnConvert == null) return;
+        String verb = direction == DIR_FASTBOOT ? "生成线刷包" : "生成卡刷包";
         if (plan != null && plan.includeCount() > 0) {
-            btnConvert.setText("生成卡刷包 · " + plan.includeCount() + " 个");
+            btnConvert.setText(verb + " · " + plan.includeCount() + " 个");
         } else {
-            btnConvert.setText("生成卡刷包");
+            btnConvert.setText(verb);
         }
+        // 首页大按钮分析后也是「生成…」：自动识别包类型把方向切过来时，
+        // 这句赋值发生在 setDirection 之前，必须在这里按新方向补一次
+        if (btnAnalyze != null && plan != null) btnAnalyze.setText(verb);
     }
 
     private void updatePartsFoot() {
         if (partsFoot == null) return;
         if (plan == null) {
-            partsFoot.setText("先在首页选好线刷包并分析");
+            partsFoot.setText("先在首页选好" + srcName() + "并分析");
             return;
         }
         partsFoot.setText("预计输出 " + fmtSize(plan.totalPaddedBytes())
@@ -1492,7 +1630,8 @@ public class MainActivity extends Activity {
         if (taskTitle == null || taskSub == null || plan == null) return;
         if (!busy) {
             taskTitle.setText("已分析，可以开始生成");
-            taskSub.setText(plan.includeCount() + " 个分区 · 预计输出 "
+            taskSub.setText(plan.includeCount() + " 个分区 · "
+                    + (direction == DIR_FASTBOOT ? "输出 " : "预计输出 ")
                     + fmtSize(plan.totalPaddedBytes()));
         }
     }
@@ -1542,7 +1681,8 @@ public class MainActivity extends Activity {
         wrapLp.topMargin = dp(8);
         col.addView(heroWrap, wrapLp);
 
-        taskTitle = As.text(this, "选择线刷包 → 分析 → 生成卡刷包", 17f, As.INK, true);
+        taskTitle = As.text(this, direction == DIR_FASTBOOT
+                ? "选择卡刷包 → 分析 → 生成线刷包" : "选择线刷包 → 分析 → 生成卡刷包", 17f, As.INK, true);
         taskTitle.setGravity(Gravity.CENTER);
         taskTitle.setLetterSpacing(-0.01f);
         col.addView(taskTitle, lp(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1556,7 +1696,7 @@ public class MainActivity extends Activity {
         AsCard steps = new AsCard(this);
         steps.padding(16, 2, 16, 2);
         steps.setClipToOutline(true);
-        String[] names = {"解析包结构", "展开 sparse 镜像", "按偏移写入分区", "MD5 校验"};
+        String[] names = stepNames();
         for (int i = 0; i < names.length; i++) {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1569,6 +1709,7 @@ public class MainActivity extends Activity {
 
             TextView n = As.text(this, names[i], 14.5f, As.INK2, false);
             n.setPadding(dp(12), 0, 0, 0);
+            stepNameViews[i] = n;
             row.addView(n, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -1634,6 +1775,19 @@ public class MainActivity extends Activity {
         if (index < 0 || index >= stepDots.length) return;
         stepDots[index].setState(state);
         stepVals[index].setText(value);
+    }
+
+    private String[] stepNames() {
+        return direction == DIR_FASTBOOT
+                ? new String[]{"解析卡刷包", "提取镜像", "重新打包", "生成脚本"}
+                : new String[]{"解析包结构", "展开 sparse 镜像", "按偏移写入分区", "MD5 校验"};
+    }
+
+    private void refreshStepNames() {
+        String[] names = stepNames();
+        for (int i = 0; i < names.length; i++) {
+            if (stepNameViews[i] != null) stepNameViews[i].setText(names[i]);
+        }
     }
 
     private void resetSteps() {
@@ -1791,7 +1945,7 @@ public class MainActivity extends Activity {
         LinearLayout main = new LinearLayout(this);
         main.setOrientation(LinearLayout.VERTICAL);
         TextView name = As.text(this,
-                e.name == null || e.name.isEmpty() ? "未命名线刷包" : e.name,
+                e.name == null || e.name.isEmpty() ? "未命名刷机包" : e.name,
                 14.5f, As.INK, true);
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
@@ -1849,8 +2003,10 @@ public class MainActivity extends Activity {
     }
 
     private String historyMeta(HistoryStore.Entry e) {
-        // 一行只放识别信息：类型 · 体积 · 时间；写入数量恢复后自然能看到
-        StringBuilder sb = new StringBuilder("tree".equals(e.kind) ? "文件夹" : "压缩包");
+        // 一行只放识别信息：方向 · 类型 · 体积 · 时间
+        boolean reverse = e.plan != null && e.plan.sourceKind == Planner.Plan.KIND_RECOVERY;
+        StringBuilder sb = new StringBuilder(reverse ? "卡刷 → 线刷" : "线刷 → 卡刷");
+        sb.append(" · ").append("tree".equals(e.kind) ? "文件夹" : "压缩包");
         if (e.totalBytes > 0) sb.append(" · ").append(fmtSize(e.totalBytes));
         sb.append(" · ").append(relTime(e.time));
         return sb.toString();
@@ -1921,6 +2077,9 @@ public class MainActivity extends Activity {
         }
         activeHistoryId = e.id;
         pendingPreset = -1;
+        // 历史记录带着当时的转换方向，恢复后按钮和文案要跟着回去
+        int wantDir = plan.sourceKind == Planner.Plan.KIND_RECOVERY ? DIR_FASTBOOT : DIR_CARD;
+        if (direction != wantDir) setDirection(wantDir, false);
         if ("tree".equals(e.kind)) {
             treeUri = Uri.parse(e.source);
             archiveUri = null;
@@ -1947,7 +2106,7 @@ public class MainActivity extends Activity {
 
         refreshInputText();
         refreshOutputText();
-        btnAnalyze.setText("生成卡刷包");
+        btnAnalyze.setText(direction == DIR_FASTBOOT ? "生成线刷包" : "生成卡刷包");
         ring.setIndeterminate(false);
         ring.setImmediate(0);
         setPct("0", true);
@@ -2331,6 +2490,7 @@ public class MainActivity extends Activity {
         o.generateFastbootScript = swFastboot == null || swFastboot.isChecked();
         o.includeFirmware = swFirmware != null && swFirmware.isChecked();
         o.rootPatchSource = rootPatchSource;
+        o.toFastboot = direction == DIR_FASTBOOT;
         o.useSelection = customSel;
         if (customSel) o.selected.addAll(chosen);
         return o;
@@ -2388,7 +2548,7 @@ public class MainActivity extends Activity {
             n = sanitizeName(n);
             if (n.length() > 0) base = n;
         }
-        String name = base + "_cardflash.zip";
+        String name = base + (direction == DIR_FASTBOOT ? "_fastboot.zip" : "_cardflash.zip");
         try {
             if (Build.VERSION.SDK_INT >= 29) {
                 ContentValues v = new ContentValues();
@@ -2448,7 +2608,7 @@ public class MainActivity extends Activity {
             n = sanitizeName(n);
             if (n.length() > 0) base = n;
         }
-        i.putExtra(Intent.EXTRA_TITLE, base + "_cardflash.zip");
+        i.putExtra(Intent.EXTRA_TITLE, base + (direction == DIR_FASTBOOT ? "_fastboot.zip" : "_cardflash.zip"));
         startActivityForResult(i, REQ_OUT);
     }
 
@@ -2571,14 +2731,16 @@ public class MainActivity extends Activity {
         if (pickerTitle == null) return;
         boolean has = treeUri != null || archiveUri != null;
         if (!has) {
-            pickerTitle.setText("选择线刷包");
-            pickerSub.setText("压缩包，或包含 images 的文件夹");
+            pickerTitle.setText("选择" + srcName());
+            pickerSub.setText(direction == DIR_FASTBOOT
+                    ? "recovery 卡刷包 zip，或解压后的文件夹"
+                    : "压缩包，或包含 images 的文件夹");
             packageCard.setVisibility(View.GONE);
-            homeFoot.setText("不写入 Recovery · 不自动重启 · 包内固件默认跳过");
+            homeFoot.setText(footText());
             return;
         }
-        pickerTitle.setText(TextUtils.isEmpty(inputName) ? "已选择线刷包" : inputName);
-        pickerSub.setText("点按更换线刷包");
+        pickerTitle.setText(TextUtils.isEmpty(inputName) ? "已选择" + srcName() : inputName);
+        pickerSub.setText("点按更换" + srcName());
         packageCard.setVisibility(View.VISIBLE);
 
         setPill(pkgKind, treeUri != null ? "文件夹" : "压缩包", As.BLUE_SOFT, 0xFF0064C8);
@@ -2590,7 +2752,7 @@ public class MainActivity extends Activity {
 
         pkgSize.setText(inputBytes > 0 ? fmtSize(inputBytes) : "");
 
-        pkgName.setText(TextUtils.isEmpty(inputName) ? "线刷包" : inputName);
+        pkgName.setText(TextUtils.isEmpty(inputName) ? srcName() : inputName);
         if (plan != null && plan.scriptPath != null) {
             pkgPath.setText(plan.scriptPath);
         } else if (treeUri != null) {
@@ -2601,9 +2763,9 @@ public class MainActivity extends Activity {
         statParts.setText(plan == null ? "—" : String.valueOf(partitionCount()));
         statOut.setText(plan == null ? "—" : fmtSize(plan.totalPaddedBytes()));
         statScript.setText(plan == null ? "—" : scriptShort(plan));
-        homeFoot.setText(plan == null
-                ? "不写入 Recovery · 不自动重启 · 包内固件默认跳过"
-                : "预计输出 " + fmtSize(plan.totalPaddedBytes()) + " · 存放于" + outputDesc());
+        homeFoot.setText(plan == null ? footText()
+                : (direction == DIR_FASTBOOT ? "输出 " : "预计输出 ")
+                + fmtSize(plan.totalPaddedBytes()) + " · 存放于" + outputDesc());
     }
 
     private String outputDesc() {
@@ -2629,7 +2791,9 @@ public class MainActivity extends Activity {
         busy = b;
         if (pickerCard != null) pickerCard.setEnabled(!b);
         if (btnAnalyze != null) btnAnalyze.setEnabled(!b);
-        if (btnConvert != null) btnConvert.setEnabled(!b && plan != null);
+        if (btnConvert != null) {
+            btnConvert.setEnabled(!b && plan != null && plan.includeCount() > 0);
+        }
         if (scopeSeg != null) scopeSeg.setEnabled(!b);
         if (filterSeg != null) filterSeg.setEnabled(!b);
         if (selectAllLink != null) selectAllLink.setEnabled(!b);
@@ -2675,7 +2839,7 @@ public class MainActivity extends Activity {
 
     private void analyze() {
         if (treeUri == null && archiveUri == null) {
-            toast("请先选择线刷包文件夹或压缩包");
+            toast("请先选择" + srcName() + "文件夹或压缩包");
             return;
         }
         final Options opt = options();
@@ -2784,9 +2948,8 @@ public class MainActivity extends Activity {
                             if (!alive()) return;
                             plan = p;
                             setBusy(false);
-                            btnAnalyze.setText("生成卡刷包");
+                            btnAnalyze.setText(direction == DIR_FASTBOOT ? "生成线刷包" : "生成卡刷包");
                             applyPendingPreset();
-                            recordHistory();
                             ring.setIndeterminate(false);
                             ring.setImmediate(0);
                             setPct("0", true);
@@ -2800,6 +2963,22 @@ public class MainActivity extends Activity {
                             setStep(1, AsStepDot.DONE, "完成");
                             setStep(2, AsStepDot.TODO, "生成时写入");
                             setStep(3, AsStepDot.TODO, "生成时校验");
+                            // 包类型和方向不符就自动切：选了卡刷包却停在「线刷 → 卡刷」，
+                            // 生成出来还是卡刷包，用户拿到手才发现白转一遍。
+                            int wantDir = p.sourceKind == Planner.Plan.KIND_RECOVERY
+                                    ? DIR_FASTBOOT : DIR_CARD;
+                            if (direction != wantDir) {
+                                setDirection(wantDir, false);
+                                // 分析时用的还是旧方向的选项（固件默认跳过等），
+                                // 方向一变必须按新规则重算勾选，否则界面上固件分区全被划掉
+                                Planner.replan(p, options());
+                                toast("检测到" + (wantDir == DIR_FASTBOOT ? "卡刷包" : "线刷包")
+                                        + "，已切换为「" + (wantDir == DIR_FASTBOOT
+                                        ? "卡刷 → 线刷" : "线刷 → 卡刷") + "」");
+                            }
+                            // 落历史要放在方向纠正之后：按旧方向记下来的勾选数、体积
+                            // 和恢复出来的对不上（卡刷包被记成 8 MB 而不是 15 MB）
+                            recordHistory();
                             renderPartList();
                             updateConvertLabel();
                             refreshInputText();
@@ -3031,6 +3210,7 @@ public class MainActivity extends Activity {
         i.putExtra(ConvertService.EXTRA_VERIFY, options().verifyAfterFlash);
         i.putExtra(ConvertService.EXTRA_FASTBOOT, options().generateFastbootScript);
         i.putExtra(ConvertService.EXTRA_FIRMWARE, options().includeFirmware);
+        i.putExtra(ConvertService.EXTRA_DIRECTION, direction == DIR_FASTBOOT);
         if (customSel) {
             i.putExtra(ConvertService.EXTRA_SELECTION, chosen.toArray(new String[0]));
         }
@@ -3066,21 +3246,24 @@ public class MainActivity extends Activity {
             taskSecondary.setText("复制报告");
         }
         lastResultMessage = message;
-        taskTitle.setText(ok ? "卡刷包已生成" : "转换失败");
+        taskTitle.setText(ok ? (direction == DIR_FASTBOOT ? "线刷包已生成" : "卡刷包已生成")
+                : (direction == DIR_FASTBOOT ? "打包失败" : "转换失败"));
         taskSub.setText(ok ? "已保存，可分享或去下载目录查看" : "查看日志后重试");
         appendLog(message);
         showPage(PAGE_TASK, true);
 
         // 标题已经写了"卡刷包已生成"，正文里重复的那一行去掉
         String body = message;
-        if (body.startsWith("卡刷包已生成")) {
-            body = body.substring("卡刷包已生成".length()).trim();
+        String head = direction == DIR_FASTBOOT ? "线刷包已生成" : "卡刷包已生成";
+        if (body.startsWith(head)) {
+            body = body.substring(head.length()).trim();
         }
         // content:// 对用户没有意义，换成中文位置描述
         body = body.replaceAll("content://media/external/downloads/\\d+", "系统「下载」目录");
         body = body.replaceAll("content://com\\.android\\.providers\\.media\\.[^\\s]+", "系统「下载」目录");
         String title = !ok ? "转换失败"
-                : (message.startsWith("转换完成，但缺少") ? "转换完成，但缺少关键分区" : "卡刷包已生成");
+                : (message.startsWith("转换完成，但缺少") ? "转换完成，但缺少关键分区"
+                : (direction == DIR_FASTBOOT ? "线刷包已生成" : "卡刷包已生成"));
         Dialog d = AsSheet.alert(this, title, body,
                 new String[]{"复制报告", "确定"},
                 new AsSheet.Run[]{
@@ -3096,7 +3279,7 @@ public class MainActivity extends Activity {
 
     private void shareOutput() {
         if (outputUri == null) {
-            toast("还没有生成卡刷包");
+            toast(direction == DIR_FASTBOOT ? "还没有生成线刷包" : "还没有生成卡刷包");
             return;
         }
         Intent i = new Intent(Intent.ACTION_SEND);
@@ -3104,7 +3287,8 @@ public class MainActivity extends Activity {
         i.putExtra(Intent.EXTRA_STREAM, outputUri);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
-            startActivity(Intent.createChooser(i, "分享卡刷包"));
+            startActivity(Intent.createChooser(i,
+                    direction == DIR_FASTBOOT ? "分享线刷包" : "分享卡刷包"));
         } catch (Exception e) {
             toast("无法分享，请到下载目录查看");
         }
@@ -3127,26 +3311,31 @@ public class MainActivity extends Activity {
 
     private void showHelp() {
         StringBuilder sb = new StringBuilder();
-        sb.append("1. 选择线刷包：优先选解压后的文件夹（含 flash_all.bat / images 目录）；")
-                .append("也可以直接选 .tgz / .zip，会先解压到应用缓存。\n\n")
+        sb.append("首页标题下面先选方向（选包后也会自动识别）：\n")
+                .append("· 线刷 → 卡刷：把 fastboot 线刷包变成 TWRP / SHRP 卡刷 zip；\n")
+                .append("· 卡刷 → 线刷：把 recovery 卡刷包变成 images/ + flash_all 的线刷包。\n\n");
+        sb.append("1. 选择输入包：线刷方向优先选解压后的文件夹（含 flash_all.bat / images 目录）；")
+                .append("卡刷方向选 recovery zip 或解压后的文件夹；")
+                .append("也可以直接选 .zip，会先解压到应用缓存。\n\n")
                 .append("2. 选择输出位置：必须是内部存储（FAT32 的 SD 卡单文件上限 4GB），文件名以 .zip 结尾。\n\n")
                 .append("3. 点「分析包内容」，确认分区清单和预计大小。\n\n")
                 .append("· 分区页可以自己勾选：点某一行切换勾选，「仅引导」只换 boot / init_boot / "
                         + "vendor_boot / dtbo / vbmeta，「仅系统」只刷 super，「全部」连固件分区一起。"
                         + "刷写脚本会按勾选的数量和分区名重新生成，没勾的保持手机上现有的版本。\n\n")
-                .append("4. 点「生成卡刷包」。镜像按 4KB 页对齐存放，刷机脚本直接按偏移写入分区，")
-                .append("不依赖 Recovery 的 unzip。\n\n")
-                .append("5. 把 zip 放到手机存储，重启到 TWRP / SkyHawk(SHRP)，安装 → 选该 zip → 滑动确认。\n\n")
-                .append("6. zip 内 pc_fastboot/ 附带电脑端 flash_all.bat / .sh，")
-                .append("解压后可在电脑用 fastboot 刷同一套镜像（不回锁 BL）。\n\n")
+                .append("4. 点「生成卡刷包」/「生成线刷包」。卡刷包按 4KB 页对齐存放，刷机脚本直接按偏移写入分区；")
+                .append("线刷包是 images/ + flash_all 脚本，不做对齐补齐。\n\n")
+                .append("5. 卡刷：把 zip 放到手机存储，重启到 TWRP / SkyHawk(SHRP)，安装 → 选该 zip → 滑动确认。\n\n")
+                .append("6. 线刷：把 zip 解压到电脑，手机进 fastboot，Windows 双击 flash_all.bat，")
+                .append("Linux / macOS 运行 ./flash_all.sh（脚本不回锁 BL）。\n\n")
                 .append("注意：\n")
                 .append("· 默认不刷 recovery，避免覆盖 TWRP/SHRP。\n")
                 .append("· 默认不清除 Data，适合保留数据升级。\n")
-                .append("· 固件分区（bootloader/xbl/abl/modem 等）默认不刷。\n")
+                .append("· 卡刷方向：固件分区（bootloader/xbl/abl/modem 等）默认不刷。\n")
+                .append("· 线刷方向：固件分区默认一起写入，刷错 xbl / abl 仍会变砖。\n")
                 .append("· 动态分区机型优先用带 super.img 的包。\n")
                 .append("· 若 Recovery 开了 zip 签名验证，请先关闭。\n")
                 .append("· 刷入报错时看 zip 同目录的 xxx.zip.rom2cf.log。\n")
-                .append("· 不支持 payload.bin 格式。\n")
+                .append("· 不支持 payload.bin 格式；文件型卡刷包（没有整分区镜像）无法转线刷。\n")
                 .append("· 刷机有风险，先备份；本工具不承担变砖责任。");
         Dialog d = AsSheet.doc(this, "使用说明", sb.toString());
         d.setCanceledOnTouchOutside(true);

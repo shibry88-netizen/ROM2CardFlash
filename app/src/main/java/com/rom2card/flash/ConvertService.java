@@ -41,6 +41,8 @@ public class ConvertService extends Service {
     public static final String EXTRA_SELECTION = "selection";
     /** 现成的分析结果快照（PlanCodec 编码），从历史记录恢复时传入，可跳过重新扫包 */
     public static final String EXTRA_PLAN = "plan";
+    /** 转换方向：true = 卡刷包 → 线刷包 */
+    public static final String EXTRA_DIRECTION = "direction";
 
     public interface Callback {
         void progress(int pct, String text);
@@ -95,6 +97,8 @@ public class ConvertService extends Service {
         opt.generateFastbootScript = intent.getBooleanExtra(EXTRA_FASTBOOT, true);
         opt.includeFirmware = intent.getBooleanExtra(EXTRA_FIRMWARE, false);
         opt.rootPatchSource = intent.getStringExtra(EXTRA_ROOT_PATCH);
+        final boolean toFastboot = intent.getBooleanExtra(EXTRA_DIRECTION, false);
+        opt.toFastboot = toFastboot;
 
         // 分区页勾选的结果必须原样带过来：服务端会重新分析一遍包，
         // 不带选择的话生成出来的包和用户看到的清单就不是同一套了。
@@ -120,7 +124,7 @@ public class ConvertService extends Service {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                runConversion(kind, input, output, name, opt, presetPlan);
+                runConversion(kind, input, output, name, opt, presetPlan, toFastboot);
             }
         }, "rom2card-convert").start();
         return START_NOT_STICKY;
@@ -131,6 +135,8 @@ public class ConvertService extends Service {
      * 只做 exists()，不读内容，几毫秒的事。
      */
     private static boolean matchesSource(InputSource src, Planner.Plan plan) {
+        // 卡刷包的 system.img 是 new.dat 折叠出来的虚拟条目，原始输入源里查不到
+        src = com.rom2card.core.RecoveryImages.wrap(src);
         int checked = 0;
         for (Planner.Item it : plan.items) {
             if (!it.include || it.srcPath == null) continue;
@@ -141,7 +147,7 @@ public class ConvertService extends Service {
     }
 
     private void runConversion(String kind, String input, String output, String name, Options opt,
-                               Planner.Plan preset) {
+                               Planner.Plan preset, boolean toFastboot) {
         Uri outUri = Uri.parse(output);
         ContentResolver cr = getContentResolver();
         boolean ok = false;
@@ -210,22 +216,42 @@ public class ConvertService extends Service {
             final long totalStart = System.currentTimeMillis();
             ConverterEngine.Result r;
             try {
-                r = ConverterEngine.convert(src, out, opt, usePlan, new ConverterEngine.Listener() {
-                    @Override
-                    public void log(String line) {
-                        post(line, -1);
-                    }
+                if (toFastboot) {
+                    r = com.rom2card.core.FastbootPackWriter.convert(src, out, opt, usePlan,
+                            new com.rom2card.core.FastbootPackWriter.Listener() {
+                                @Override
+                                public void log(String line) {
+                                    post(line, -1);
+                                }
 
-                    @Override
-                    public void progress(long done, long total) {
-                        int pct = (int) (done * 100 / Math.max(1, total));
-                        long now = System.currentTimeMillis();
-                        if (now - lastNotify > 400) {
-                            lastNotify = now;
-                            post("转换中… " + pct + "%", pct);
+                                @Override
+                                public void progress(long done, long total) {
+                                    int pct = (int) (done * 100 / Math.max(1, total));
+                                    long now = System.currentTimeMillis();
+                                    if (now - lastNotify > 400) {
+                                        lastNotify = now;
+                                        post("打包中… " + pct + "%", pct);
+                                    }
+                                }
+                            });
+                } else {
+                    r = ConverterEngine.convert(src, out, opt, usePlan, new ConverterEngine.Listener() {
+                        @Override
+                        public void log(String line) {
+                            post(line, -1);
                         }
-                    }
-                });
+
+                        @Override
+                        public void progress(long done, long total) {
+                            int pct = (int) (done * 100 / Math.max(1, total));
+                            long now = System.currentTimeMillis();
+                            if (now - lastNotify > 400) {
+                                lastNotify = now;
+                                post("转换中… " + pct + "%", pct);
+                            }
+                        }
+                    });
+                }
             } finally {
                 try {
                     out.close();
@@ -250,7 +276,8 @@ public class ConvertService extends Service {
             for (ConverterEngine.EntryInfo e : r.entries) totalOut += e.rawSize;
 
             boolean incomplete = !r.criticalProblems.isEmpty();
-            sb.append(incomplete ? "转换完成，但缺少关键分区！" : "卡刷包已生成").append("\n\n");
+            sb.append(incomplete ? "转换完成，但缺少关键分区！"
+                    : (toFastboot ? "线刷包已生成" : "卡刷包已生成")).append("\n\n");
             if (incomplete) {
                 sb.append("⚠ 这个包刷不完整，先看完再决定：\n");
                 for (String p : r.criticalProblems) {
@@ -322,6 +349,9 @@ public class ConvertService extends Service {
             if (r.fastbootScript) {
                 sb.append("· 电脑线刷脚本：已内置 pc_fastboot/flash_all.bat、flash_all.sh（不回锁 BL）\n");
             }
+            if (toFastboot) {
+                sb.append("· 线刷包结构：images/ 镜像目录 + flash_all.bat / flash_all.sh（脚本不回锁 BL）\n");
+            }
 
             if (!r.skipped.isEmpty()) {
                 sb.append("\n跳过 ").append(r.skipped.size()).append(" 项");
@@ -346,11 +376,17 @@ public class ConvertService extends Service {
                     sb.append("· ").append(r.warnings.get(i)).append('\n');
                 }
             }
-            sb.append("\n刷入方法: 重启到 TWRP/SHRP → 安装(Install) → 选择该 zip → 滑动确认。\n");
-            sb.append("若 Recovery 开启了 zip 签名验证，请先关闭。\n");
-            sb.append("\n若刷入报错（如 退出代码 1）：刷机脚本会把全部输出写到 zip 同目录的\n");
-            sb.append("zip 同目录的 xxx.zip.rom2cf.log；该位置只读时改为 /sdcard/Download/rom2cf.log。\n");
-            sb.append("高级 → 复制日志 导出 /tmp/recovery.log，发给我即可定位。");
+            if (toFastboot) {
+                sb.append("\n刷入方法: 把 zip 解压到电脑（路径别带中文空格）→ 手机进 fastboot →\n");
+                sb.append("Windows 双击 flash_all.bat，Linux / macOS 运行 chmod +x flash_all.sh && ./flash_all.sh。\n");
+                sb.append("脚本会校验 fastboot 和设备连接，全部成功后才重启；BL 保持解锁。");
+            } else {
+                sb.append("\n刷入方法: 重启到 TWRP/SHRP → 安装(Install) → 选择该 zip → 滑动确认。\n");
+                sb.append("若 Recovery 开启了 zip 签名验证，请先关闭。\n");
+                sb.append("\n若刷入报错（如 退出代码 1）：刷机脚本会把全部输出写到 zip 同目录的\n");
+                sb.append("zip 同目录的 xxx.zip.rom2cf.log；该位置只读时改为 /sdcard/Download/rom2cf.log。\n");
+                sb.append("高级 → 复制日志 导出 /tmp/recovery.log，发给我即可定位。");
+            }
             message = sb.toString();
             ok = true;
         } catch (Throwable t) {
@@ -371,11 +407,11 @@ public class ConvertService extends Service {
         lastSeq = ++seq;
         String notifTitle;
         if (!fOk) {
-            notifTitle = "转换失败";
+            notifTitle = toFastboot ? "打包失败" : "转换失败";
         } else if (fMsg.startsWith("转换完成，但缺少")) {
             notifTitle = "转换完成（缺少关键分区）";
         } else {
-            notifTitle = "转换完成";
+            notifTitle = toFastboot ? "线刷包已生成" : "转换完成";
         }
         nm.notify(NOTIF_ID, buildNotification(notifTitle, 100, false));
         Callback cb = callback;

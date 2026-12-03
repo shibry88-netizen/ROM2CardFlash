@@ -1,10 +1,18 @@
 # 线刷卡刷助手 (ROM2CardFlash)
 
-把 **fastboot 线刷包**（官方线刷包 / 第三方官改线刷包）转换成 **TWRP、SkyHawk(SHRP) 可直接刷入的卡刷 zip**。
+**双向转换**：线刷包 ⇄ 卡刷包，全程在手机上完成。
 
-主要用途：**把官改线刷包变成官改卡刷包**，在 Recovery 里刷入。
+- **线刷 → 卡刷**：把 fastboot 线刷包（官方 / 官改）变成 TWRP、SkyHawk(SHRP) 可直接刷入的卡刷 zip；
+- **卡刷 → 线刷**：把 recovery 卡刷包（含 MIUI 的 `system.new.dat.br`）重新打包成
+  `images/ + flash_all.bat/sh` 的线刷包，救砖、降级、换机时用电脑 fastboot 刷。
 
-> **下载**：[最新构建 v3.3](../../releases/latest) · **界面预览**：[`docs/screenshots/`](docs/screenshots/) · **详细说明**：[`docs/使用说明.md`](docs/使用说明.md)
+> **下载**：[最新构建 v3.4](../../releases/latest) · **界面预览**：[`docs/screenshots/`](docs/screenshots/) · **详细说明**：[`docs/使用说明.md`](docs/使用说明.md)
+>
+> **v3.4**：新增**「卡刷包 → 线刷包」**——首页切一下方向，卡刷包里的
+> `package_extract_file` 写入映射、`firmware-update/*.img|elf|mbn`、
+> MIUI 的 `system.new.dat.br + transfer.list` 都会还原成 `images/*.img`，
+> 同时生成不回锁 BL 的 `flash_all.bat` / `flash_all.sh`。
+> 文件型卡刷包（`package_extract_dir`）和 `payload.bin` OTA 包会明确提示无法转换，不会白转一遍。
 >
 > **v3.3**：**界面整体重绘**——苹果官网那种克制的白卡 + 单一强调蓝，五个页签全部换成新样式，
 > 分析 / 勾选 / 转换 / 历史 / 设置的功能一个不少。顺带修了几处：
@@ -41,6 +49,19 @@
 > 为什么不用 `unzip -p ... | dd`？因为 Recovery 自带的 busybox unzip 对 ZIP64（>4GB）支持参差不齐，
 > 而现代官改包 system 镜像展开后经常超过 4GB。按偏移 `dd` 是最稳的做法。
 
+反方向（**卡刷包 → 线刷包**）做的是同一件事的逆过程：
+
+1. 读 `META-INF/com/google/android/updater-script`，把 Edify 的几种写法还原成分区映射：
+   `package_extract_file("boot.img", "/dev/block/.../by-name/boot")`、
+   `package_extract_file(...) + write_raw_image("/tmp/x.img", "boot")`、
+   `write_raw_image(package_extract_file("boot.img"), "boot")`；
+2. 把 MIUI / 官改卡刷包的 `system.new.dat.br` + `system.transfer.list`
+   **边解 brotli 边按块还原**成 `system.img`（只读 `transfer.list` 就能算出镜像大小，
+   探测阶段不用解压 2GB 的 br）；乱序 / 重叠的增量包会明确拒绝，不会输出错位镜像；
+3. 打包成普通 zip：`images/boot.img`、`images/xbl.elf`、`images/system.img`……
+   ＋ `flash_all.bat` / `flash_all.sh` / `README.txt`，电脑上解压后直接跑脚本；
+4. 脚本不回锁 BL，动态分区机型自动 `fastboot reboot fastboot` 进 fastbootd 刷逻辑分区。
+
 ---
 
 ## 二、界面（v3.3 全新重绘）
@@ -50,13 +71,13 @@
 页面切换是 iOS 那种轻推：新页从下方 10dp 浮上来，同时轻微放大到位、淡入 340ms；
 开关、勾选、分段控件的滑块都带一点回弹。系统开了“动画缩放 0”时全部退化为直接切换。
 
-| 首页 | 分区 | 任务 |
+| 线刷 → 卡刷 | 卡刷 → 线刷 | 分区 |
 |---|---|---|
-| ![首页](docs/screenshots/01-home.png) | ![分区](docs/screenshots/02-parts.png) | ![任务](docs/screenshots/03-task.png) |
+| ![首页](docs/screenshots/01-home.png) | ![反向首页](docs/screenshots/02-home-card.png) | ![分区](docs/screenshots/03-parts.png) |
 
-| 历史 | 设置 | 结果 |
+| 任务 | 结果 | 历史 |
 |---|---|---|
-| ![历史](docs/screenshots/06-history.png) | ![设置](docs/screenshots/04-settings.png) | ![结果](docs/screenshots/05-result.png) |
+| ![任务](docs/screenshots/04-task.png) | ![结果](docs/screenshots/05-result.png) | ![历史](docs/screenshots/06-history.png) |
 
 ---
 
@@ -73,9 +94,10 @@ APK 使用调试证书自签名，安装时系统会提示未知来源，属正�
 
 ## 四、使用步骤
 
-> **五个页签（v3.3）**：底部是 iOS 风格的标签栏，顶部的毛玻璃小标题条随滚动淡入。
+> **五个页签（v3.4）**：底部是 iOS 风格的标签栏，顶部的毛玻璃小标题条随滚动淡入。
 >
-> - **首页**：选包卡（压缩包 / 文件夹，也可以从文件管理器「用其他应用打开」直接进来）、
+> - **首页**：标题下面先选方向「线刷 → 卡刷 / 卡刷 → 线刷」（选包后会自动识别并切换），
+>   然后是选包卡（压缩包 / 文件夹，也可以从文件管理器「用其他应用打开」直接进来）、
 >   包信息卡（类型 / 状态 / 分区数 / 预计输出 / 脚本来源）、三段预设（默认 / 仅引导 / 全部），
 >   底下是整宽的蓝色胶囊「分析包内容」——分析完自动变成「生成卡刷包」
 > - **分区页**：顶部「全部 / 引导 / 系统 / 固件」筛选段；中间汇总条写「N 个写入 · X MB」并带「全选」；
@@ -88,16 +110,18 @@ APK 使用调试证书自签名，安装时系统会提示未知来源，属正�
 > - **设置页**：刷写默认值（清 Data / recovery / MD5 / fastboot 脚本）、存储（解压缓存大小与清理、输出位置）、
 >   危险选项（允许写固件分区，二次确认）、关于（版本、使用说明、GitHub）
 
-1. **准备线刷包**
-   - 推荐：把官方线刷包（`.tgz` / `.zip`）在电脑上解压，得到含 `flash_all.bat`、`images/` 的文件夹，整个文件夹拷到手机；
-   - 也支持直接选 `.tgz` / `.tar.gz` / `.zip` 压缩包，应用会解压到自己的缓存目录（需要预留约 2 倍压缩包大小的内部存储空间）。
+1. **准备输入包**
+   - 线刷 → 卡刷：官方线刷包（`.tgz` / `.zip`）在电脑上解压，得到含 `flash_all.bat`、`images/` 的文件夹；
+   - 卡刷 → 线刷：recovery 卡刷包 zip（含 `META-INF/com/google/android/updater-script`）或解压后的文件夹；
+   - 两种都可以直接选压缩包，应用会解压到自己的缓存目录（需要预留约 2 倍压缩包大小的内部存储空间）。
 
 2. **打开应用，在首页选择输入**
    - 点选包卡片弹出菜单：**选择压缩包**（zip / tgz / tar.gz）或**选择文件夹**（解压后的目录）；
    - 也可以直接**从文件管理器 / 微信里「用其他应用打开」**这个 zip，应用会带着包名直接进来，省掉选择这一步。
 
 3. **选择输出位置（可跳过）**
-   - 不选也行：会自动存到系统**下载**目录，命名为 `原包名_cardflash.zip`；
+   - 不选也行：会自动存到系统**下载**目录，线刷→卡刷命名为 `原包名_cardflash.zip`，
+     卡刷→线刷命名为 `原包名_fastboot.zip`；
    - 也可以手动选，文件名建议 `xxx_cardflash.zip`；
    - 输出大小 ≈ 所有镜像展开后的总大小（官改包通常 4～12GB），请确认手机剩余空间足够。
 
@@ -285,9 +309,14 @@ APK 使用调试证书自签名，安装时系统会提示未知来源，属正�
 
 ---
 
-## 八、附带的电脑 fastboot 线刷脚本（不回锁 BL）
+## 八、电脑 fastboot 线刷脚本（不回锁 BL）
 
-生成的 zip 内 `pc_fastboot/` 目录包含：
+两个方向都会带一套能直接在电脑上跑的 fastboot 脚本：
+
+- **线刷 → 卡刷**：脚本放在卡刷包的 `pc_fastboot/` 子目录里，卡刷走不通时可以直接改用电脑刷；
+- **卡刷 → 线刷**：脚本就是线刷包本体（`images/` 同级），解压后直接运行。
+
+生成的 zip 内 `pc_fastboot/` 目录（或线刷包根目录）包含：
 
 | 文件 | 用途 |
 |---|---|
@@ -311,9 +340,14 @@ APK 使用调试证书自签名，安装时系统会提示未知来源，属正�
 1. **动态分区（super）设备**：如果包里是 `system.img` / `vendor.img` 而设备是动态分区，脚本会写入 `/dev/block/mapper/system` 等逻辑分区。这要求**官改包没有改变分区大小**；如果改了，请使用带 `super.img` 的包。
    包里同时有 `super.img` 和 `system.img` / `vendor.img` 等时，v1.4 起**只整刷 super**，自动跳过被它覆盖的逻辑分区（否则会刷两遍，且顺序不对会被 super 覆盖回旧内容）。
 2. **payload.bin 格式不支持**：Pixel 等官方 OTA 的 `payload.bin` 需要 payload dumper 解包，本工具会明确提示。
+   反向转换同样不支持 payload OTA 包；文件型卡刷包（靠 `package_extract_dir` 释放文件、没有整分区镜像）
+   也只能明确提示无法还原。
 3. **A/B 设备双槽**：脚本写入**当前激活槽位**（`ro.boot.slot_suffix`）。如需两槽都刷，请在 Recovery 里切换槽位后再刷一次。
 4. **vbmeta 的 disable-verity 标志**：如果原线刷脚本用了 `--disable-verity` / `disable-verification`，Recovery 刷写无法修改 vbmeta 标志位，脚本会给出提示；若因此无法开机，需要手动刷入修补过的 vbmeta。
 5. **flash:raw boot 指令**：`fastboot flash:raw boot boot.img ...` 这类需要拼接内核的指令不会自动转换，请单独处理 boot 镜像（会提示）。
+6. **卡刷 → 线刷的镜像还原**：MIUI 的 `system.new.dat.br` 会边解压边按块还原成 raw 镜像，
+   需要约「解压后 system 大小」的临时空间；`transfer.list` 乱序或重叠的增量包会明确拒绝。
+   卡刷包里如果是 elf / mbn 固件，线刷包里保留原后缀，fastboot 可直接刷。
 6. **不会自动重启**：刷完请手动重启，便于先清除 Data 或检查日志。
 7. **压缩包会先解压到应用缓存**：v1.8 的「零解压直读」靠 `/proc/self/fd` 重新打开文件，
    Android 11 起被 scoped storage 拦掉（`Permission denied`），会自动退回「解压到缓存再分析」——
